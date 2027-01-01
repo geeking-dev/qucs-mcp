@@ -643,10 +643,14 @@ pub fn build(
 
     let mut lines: Vec<String> = made.grounds.iter().map(ground_line).collect();
     lines.extend(parts.iter().map(Part::line));
+    let mut below = bottom;
     for (i, a) in analyses.iter().enumerate() {
-        lines.push(analysis_line(a, i, (start + 220 * i as i32, bottom))?);
+        let (line, rows) = analysis_line(a, i, (start + 220 * i as i32, bottom))?;
+        lines.push(line);
+        // 47: donde empieza el texto bajo el bloque; 22: alto holgado de cada linea
+        below = below.max(nearest(f64::from(bottom + 47 + 22 * rows)));
     }
-    let (mut x, y) = (start + 280, bottom + 260);
+    let (mut x, y) = (start + 60, below + 260);
     let mut diagrams = Vec::new();
     for p in plots {
         diagrams.extend(plot_lines(p, (x, y))?);
@@ -661,7 +665,7 @@ pub fn build(
     Ok(Schematic { parts, components: lines, wires, diagrams, paintings, notes, view })
 }
 
-fn analysis_line(a: &Value, i: usize, (x, y): Point) -> Result<String, String> {
+fn analysis_line(a: &Value, i: usize, (x, y): Point) -> Result<(String, i32), String> {
     let (model, short) = match a["type"].as_str() {
         Some("tran") => (".TR", "TR"),
         Some("ac") => (".AC", "AC"),
@@ -681,7 +685,8 @@ fn analysis_line(a: &Value, i: usize, (x, y): Point) -> Result<String, String> {
         }
     }
     let values: String = props.iter().map(|p| format!(" \"{}\" {}", p.1, i32::from(p.2))).collect();
-    Ok(format!("<{model} {short}{} 1 {x} {y} 0 47 0 0{values}>", i + 1))
+    let rows = 1 + props.iter().filter(|p| p.2).count() as i32;
+    Ok((format!("<{model} {short}{} 1 {x} {y} 0 47 0 0{values}>", i + 1), rows))
 }
 
 fn plot_lines(p: &Value, (x, y): Point) -> Result<Vec<String>, String> {
@@ -711,7 +716,9 @@ fn plot_lines(p: &Value, (x, y): Point) -> Result<Vec<String>, String> {
         if !name.is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')) {
             return Err(format!("Curva no valida: {v}. Usa v(red) o i(fuente)"));
         }
-        out.push(format!("\t<\"ngspice/{kind}.{v}\" {} 0 3 0 0 0>", COLORS[j % 4]));
+        // Qucs-S solo antepone el analisis en tran y ac
+        let prefix = if log == 1 || kind == "tran" { format!("{kind}.") } else { String::new() };
+        out.push(format!("\t<\"ngspice/{prefix}{v}\" {} 0 3 0 0 0>", COLORS[j % 4]));
     }
     out.push("  </Rect>".into());
     Ok(out)

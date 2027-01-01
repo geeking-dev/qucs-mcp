@@ -5,6 +5,7 @@ use crate::circuit::{build, check};
 use crate::document::{edit, sections, Document};
 use crate::{base64, qucs, results};
 use serde_json::{json, Map, Value};
+use std::collections::HashSet;
 use std::ffi::OsStr;
 use std::fs;
 use std::io::{self, Read};
@@ -453,6 +454,7 @@ fn simulate(file: &str, timeout: i64) -> Answer {
     write_text(&dir.join("ngspice.log"), &log)?;
 
     let mut out = Vec::new();
+    let mut runs = Vec::new();
     for (k, command) in commands {
         let f = dir.join(format!("{k}.raw"));
         if !f.is_file() {
@@ -469,7 +471,9 @@ fn simulate(file: &str, timeout: i64) -> Answer {
         if let Some(w) = want.filter(|w| k == "tran" && end < 0.999 * w) {
             out.push(format!("ATENCION: el transitorio se detuvo antes de {w} s"));
         }
+        runs.push((k, v));
     }
+    out.push(show_results(&sch, rest, &runs).unwrap_or_else(|e| format!("Las graficas del esquema no se han actualizado: {e}")));
     let hints = ["error", "warning", "singular", "too small", "abort"];
     let warnings: Vec<&str> = log
         .lines()
@@ -483,6 +487,73 @@ fn simulate(file: &str, timeout: i64) -> Answer {
         format!("Avisos: {}", warnings.join(" | "))
     });
     Ok(out.join("\n"))
+}
+
+/// Guarda los resultados donde los buscan las graficas del esquema y las refresca si esta a la vista
+fn show_results(sch: &Path, control: &str, runs: &[(&str, results::Vectors)]) -> Answer {
+    let text = read_text(sch)?;
+    if runs.is_empty() {
+        return Err("no hay resultados".into());
+    }
+    let name = dataset_name(&text).ok_or("el esquema no indica un archivo de datos valido")?;
+    let data = results::dataset(runs, &wanted(control, &text), &config().version);
+    let target = sch.with_file_name(format!("{name}.ngspice"));
+    let missing: Vec<String> = curves(&text)
+        .map(|c| c.split('@').next().unwrap_or(c).to_lowercase())
+        .filter(|c| !c.contains(':') && !data.contains(&format!("dep {c} ")))
+        .collect();
+    let missing = missing.join(", ");
+    if !missing.is_empty() && target.exists() {
+        // Puede tener curvas calculadas por Qucs-S que aqui no se calculan
+        return Ok(format!("Graficas sin actualizar: {missing} solo lo calcula Qucs-S. El usuario debe pulsar F2."));
+    }
+    // Se cambia de golpe, para que Qucs-S no lo lea a medias
+    let tmp = sch.with_file_name(format!(".{name}.tmp"));
+    write_text(&tmp, &data)?;
+    fs::rename(&tmp, &target).map_err(|e| {
+        let _ = fs::remove_file(&tmp);
+        because("No puedo guardar los datos")(e)
+    })?;
+    let shown = qucs::call("document.status", json!({})).ok().filter(|d| {
+        d["path"].as_str().filter(|p| !p.is_empty()).and_then(|p| canonical(Path::new(p)).ok()).as_deref() == Some(sch)
+    });
+    let mut out = match shown {
+        Some(d) if d["changed"] == json!(true) => {
+            "Graficas: datos listos, pero el esquema abierto tiene cambios sin guardar y no lo he recargado.".into()
+        }
+        Some(_) => match open(sch) {
+            Ok(()) => "Graficas: datos listos y esquema recargado. Si se ven vacias, basta con cambiar de pestana y volver.".into(),
+            Err(e) => format!("Graficas: datos listos, pero no he podido recargar el esquema: {e}"),
+        },
+        None => "Graficas: datos listos; se veran al abrir el esquema.".to_string(),
+    };
+    if !missing.is_empty() {
+        out += &format!(" Salvo {missing}: para verlo el usuario debe pulsar F2.");
+    }
+    Ok(out)
+}
+
+/// Curvas de ngspice que dibujan las graficas del esquema
+fn curves(schematic: &str) -> impl Iterator<Item = &str> {
+    schematic.lines().filter_map(|l| l.trim().strip_prefix("<\"ngspice/")?.split('"').next())
+}
+
+/// Archivo de datos que indica el esquema, solo si esta en su misma carpeta
+fn dataset_name(schematic: &str) -> Option<&str> {
+    let name = schematic.lines().find_map(|l| l.trim().strip_prefix("<DataSet=")?.strip_suffix('>'))?;
+    let bad = |c: char| c.is_control() || "/\\:*?\"<>|".contains(c);
+    (name.len() > 4 && name.ends_with(".dat") && !name.contains(bad)).then_some(name)
+}
+
+/// Senales que guardaria Qucs-S mas las que piden las graficas del esquema
+fn wanted(control: &str, schematic: &str) -> HashSet<String> {
+    let saved = control
+        .lines()
+        .map(str::trim)
+        .filter(|l| l.starts_with("write ") || l.starts_with("print "))
+        .flat_map(str::split_whitespace);
+    let drawn = curves(schematic).map(|n| n.strip_prefix("tran.").or_else(|| n.strip_prefix("ac.")).unwrap_or(n));
+    saved.chain(drawn).map(results::curve_name).filter(|n| n.ends_with(')')).collect()
 }
 
 /// Seis cifras significativas
@@ -523,11 +594,11 @@ fn measure(a: &Args) -> Answer {
 }
 
 // ---------------------------------------------------------------- ventana abierta
-fn as_file(content: &str) -> String {
+fn as_file(content: &str, base: &str) -> String {
     let [c, w, d, p] = sections(content);
     format!(
         "<Qucs Schematic {}>\n<Properties>\n  <View=-100,-100,1500,1000,1,0,0>\n  <Grid=10,10,1>\n  \
-         <DataSet=live.dat>\n  <DataDisplay=live.dpl>\n  <OpenDisplay=0>\n</Properties>\n<Symbol>\n</Symbol>\n\
+         <DataSet={base}.dat>\n  <DataDisplay={base}.dpl>\n  <OpenDisplay=0>\n</Properties>\n<Symbol>\n</Symbol>\n\
          <Components>\n{c}</Components>\n<Wires>\n{w}</Wires>\n<Diagrams>\n{d}</Diagrams>\n<Paintings>\n{p}</Paintings>\n",
         config().version
     )
@@ -587,7 +658,7 @@ fn live_edit(a: &Args) -> Answer {
             copy_siblings(Path::new(p), &t.0);
         }
         let f = t.0.join("zz_live_check.sch");
-        write_text(&f, &as_file(&e.content))?;
+        write_text(&f, &as_file(&e.content, "live"))?;
         let bad = check(&e.parts, &netlist(&f)?);
         if !bad.is_empty() {
             let bad = bad[..bad.len().min(6)].join("; ");
@@ -607,7 +678,8 @@ fn live_copy(file: &str) -> Answer {
         return Err("Ese es el archivo del usuario; elige otro nombre para la copia".into());
     }
     backup(&sch)?;
-    write_text(&sch, &as_file(d["content"].as_str().unwrap_or_default()))?;
+    let base = sch.file_stem().unwrap_or_default().to_string_lossy();
+    write_text(&sch, &as_file(d["content"].as_str().unwrap_or_default(), &base))?;
     Ok(format!("Copia en {}", sch.display()))
 }
 
@@ -638,6 +710,18 @@ mod tests {
         let text = "tran 1e-6 1e-3\nshell rm x\nac dec 10 1 1k; shell x\n  OP\noption x\nop\ndc `x`\n";
         let got: Vec<&str> = analysis_commands(text).iter().map(|c| c.0).collect();
         assert_eq!(got, ["tran", "op"]);
+    }
+
+    #[test]
+    fn graph_data() {
+        assert_eq!(dataset_name("<Properties>\n  <DataSet=a b.dat>\n"), Some("a b.dat"));
+        for bad in ["../a.dat", "a\\b.dat", "C:a.dat", ".dat", "a.sch"] {
+            assert_eq!(dataset_name(&format!("<DataSet={bad}>")), None, "{bad}");
+        }
+        let w = wanted("write x.plot v(Out) VPr1#branch\nshell rm v(no)\n", "\t<\"ngspice/tran.i(v1)\" #0000ff 0>\n");
+        let mut w: Vec<&str> = w.iter().map(String::as_str).collect();
+        w.sort_unstable();
+        assert_eq!(w, ["i(pr1)", "i(v1)", "v(out)"]);
     }
 
     #[test]

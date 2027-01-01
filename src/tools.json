@@ -143,7 +143,7 @@
  },
  {
   "name": "simulate",
-  "description": "Simula el .sch con ngspice y guarda los resultados para measure.\n\nSolo ejecuta los analisis tran, ac, op y dc; ignora cualquier otra orden del esquema.",
+  "description": "Simula el .sch con ngspice y guarda los resultados para measure.\n\nSolo ejecuta los analisis tran, ac, op y dc; ignora cualquier otra orden del esquema.\n\nTambien rellena las graficas del esquema y, si esta a la vista en Qucs-S sin cambios pendientes, lo recarga. El texto devuelto dice como ha quedado.",
   "inputSchema": {
    "type": "object",
    "properties": {

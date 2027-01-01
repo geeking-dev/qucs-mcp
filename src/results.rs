@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 //! Lectura de los resultados de ngspice y medidas.
 use serde_json::{json, Value};
+use std::collections::HashSet;
 use std::f64::consts::PI;
+use std::fmt::Write;
 use std::path::Path;
 
 /// Numero complejo. Los resultados reales tienen parte imaginaria cero.
@@ -57,6 +59,64 @@ fn parse_raw(data: &[u8]) -> Option<Vectors> {
             })
             .collect(),
     )
+}
+
+// ---------------------------------------------------------------- datos para las graficas
+/// Nombre de una senal tal como lo escribe Qucs-S
+pub fn curve_name(raw: &str) -> String {
+    let n = raw.to_lowercase().replace(':', "_");
+    let n = n.strip_suffix("#branch").map_or(n.clone(), |b| format!("i({b})"));
+    // La sonda PR1 es la fuente VPr1 en ngspice
+    match n.strip_prefix("i(vpr").or_else(|| n.strip_prefix("v(vpr")) {
+        Some(r) if r.starts_with(|c: char| c.is_ascii_digit()) => format!("{}pr{r}", &n[..2]),
+        _ => n,
+    }
+}
+
+/// Conjunto de datos de Qucs-S con las senales pedidas
+pub fn dataset(runs: &[(&str, Vectors)], wanted: &HashSet<String>, version: &str) -> String {
+    let mut out = format!("<Qucs Dataset {version}>\n");
+    for (kind, vectors) in runs {
+        let prefix = if ["tran", "ac"].contains(kind) { format!("{kind}.") } else { String::new() };
+        let complex = *kind == "ac";
+        let curves = vectors.iter().map(|v| (curve_name(&v.0), &v.1)).filter(|v| wanted.contains(&v.0));
+        if *kind == "op" {
+            if !runs.iter().any(|r| r.0 == "dc") {
+                curves.for_each(|(n, v)| block(&mut out, &format!("indep {n} {}", v.len()), v, false));
+            }
+            continue;
+        }
+        let Some((x, values)) = vectors.first() else { continue };
+        let x = curve_name(x);
+        block(&mut out, &format!("indep {x} {}", values.len()), values, false);
+        curves.for_each(|(n, v)| block(&mut out, &format!("dep {prefix}{n} {x}"), v, complex));
+    }
+    out
+}
+
+fn block(out: &mut String, head: &str, values: &[C], complex: bool) {
+    let _ = writeln!(out, "<{head}>");
+    for v in values {
+        let _ = if complex {
+            let sign = if v.1 < 0.0 { '-' } else { '+' };
+            writeln!(out, "{}{sign}j{}", exponent(v.0), exponent(v.1.abs()))
+        } else {
+            writeln!(out, "{}", exponent(v.0))
+        };
+    }
+    let _ = writeln!(out, "</{}>", head.split(' ').next().unwrap_or_default());
+}
+
+/// Como %.12e en C: exponente con signo y al menos dos cifras
+fn exponent(x: f64) -> String {
+    let s = format!("{x:.12e}");
+    match s.split_once('e') {
+        Some((m, e)) => {
+            let (sign, digits) = e.strip_prefix('-').map_or(('+', e), |d| ('-', d));
+            format!("{m}e{sign}{digits:0>2}")
+        }
+        None => s, // inf, NaN
+    }
 }
 
 // ---------------------------------------------------------------- expresiones
