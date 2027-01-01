@@ -1,0 +1,314 @@
+[
+ {
+  "name": "list_components",
+  "description": "Tipos de componente, pines y propiedades. Sin argumento, resumen; con un tipo, todas sus propiedades.\n\nCoordenadas en pixeles, multiplos de 10, con y hacia abajo. rot gira 90 grados antihorarios por unidad.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "type": {
+     "type": "string"
+    }
+   },
+   "required": [],
+   "additionalProperties": false
+  },
+  "annotations": {
+   "title": "Tipos de componente",
+   "readOnlyHint": true,
+   "destructiveHint": false,
+   "openWorldHint": false
+  }
+ },
+ {
+  "name": "create_circuit",
+  "description": "Crea un esquema .sch de Qucs-S, lo cablea y comprueba las conexiones con el propio Qucs-S.\n\ncomponents: {\"name\":\"R1\",\"type\":\"R\",\"at\":[200,100],\"rot\":0,\"mirror\":false,\n             \"pins\":{\"1\":\"in\",\"2\":\"out\"},\"props\":{\"R\":\"10k\"}}\n  at es el centro. Deja al menos 100 px entre componentes. Une pines dandoles la misma red.\n  Las redes que empiezan por _ no llevan etiqueta. Hace falta una red gnd.\nlabel_nets: redes que se unen por etiqueta en vez de con cables (alimentaciones, senales lejanas).\nanalyses: {\"type\":\"tran\",\"Stop\":\"5 ms\",\"Points\":\"2001\",\"MaxStep\":\"1 us\"},\n          {\"type\":\"ac\",\"scale\":\"log\",\"Start\":\"10 Hz\",\"Stop\":\"1 MHz\",\"Points\":\"201\"}, {\"type\":\"op\"}\nplots: {\"analysis\":\"tran\",\"vectors\":[\"v(out)\"],\"xlim\":[0,0.005]}\nshow: lo abre en la ventana de Qucs-S.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "file": {
+     "type": "string"
+    },
+    "components": {
+     "type": "array",
+     "items": {
+      "type": "object"
+     }
+    },
+    "analyses": {
+     "type": "array",
+     "items": {
+      "type": "object"
+     }
+    },
+    "plots": {
+     "type": "array",
+     "items": {
+      "type": "object"
+     }
+    },
+    "label_nets": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    },
+    "title": {
+     "type": "string"
+    },
+    "overwrite": {
+     "type": "boolean"
+    },
+    "show": {
+     "type": "boolean"
+    }
+   },
+   "required": [
+    "file",
+    "components"
+   ],
+   "additionalProperties": false
+  },
+  "annotations": {
+   "title": "Crear circuito",
+   "readOnlyHint": false,
+   "destructiveHint": false,
+   "openWorldHint": false
+  }
+ },
+ {
+  "name": "get_netlist",
+  "description": "Netlist de ngspice de un .sch, generado por Qucs-S.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "file": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "file"
+   ],
+   "additionalProperties": false
+  },
+  "annotations": {
+   "title": "Netlist",
+   "readOnlyHint": true,
+   "destructiveHint": false,
+   "openWorldHint": false
+  }
+ },
+ {
+  "name": "read_schematic",
+  "description": "Texto del archivo .sch.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "file": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "file"
+   ],
+   "additionalProperties": false
+  },
+  "annotations": {
+   "title": "Leer archivo .sch",
+   "readOnlyHint": true,
+   "destructiveHint": false,
+   "openWorldHint": false
+  }
+ },
+ {
+  "name": "render_schematic",
+  "description": "Imagen PNG del esquema dibujada por Qucs-S.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "file": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "file"
+   ],
+   "additionalProperties": false
+  },
+  "annotations": {
+   "title": "Imagen del esquema",
+   "readOnlyHint": true,
+   "destructiveHint": false,
+   "openWorldHint": false
+  }
+ },
+ {
+  "name": "simulate",
+  "description": "Simula el .sch con ngspice y guarda los resultados para measure.\n\nSolo ejecuta los analisis tran, ac, op y dc; ignora cualquier otra orden del esquema.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "file": {
+     "type": "string"
+    },
+    "timeout_s": {
+     "type": "integer"
+    }
+   },
+   "required": [
+    "file"
+   ],
+   "additionalProperties": false
+  },
+  "annotations": {
+   "title": "Simular",
+   "readOnlyHint": false,
+   "destructiveHint": false,
+   "openWorldHint": false
+  }
+ },
+ {
+  "name": "measure",
+  "description": "Mide sobre la ultima simulacion. expr admite v(red), i(fuente o bobina) y + - * /.\n\ntran: media, eficaz, minimo y maximo entre start y stop (s). Potencia media: expr \"v(out)*v(out)/8\", campo avg.\nCon fundamental (Hz) calcula tambien la THD sobre un numero entero de periodos.\nac: modulo en dB y fase en las frecuencias at (Hz); sin at, maximo y frecuencia de -3 dB.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "file": {
+     "type": "string"
+    },
+    "expr": {
+     "type": "string"
+    },
+    "analysis": {
+     "type": "string"
+    },
+    "start": {
+     "type": "number"
+    },
+    "stop": {
+     "type": "number"
+    },
+    "fundamental": {
+     "type": "number"
+    },
+    "harmonics": {
+     "type": "integer"
+    },
+    "at": {
+     "type": "array",
+     "items": {
+      "type": "number"
+     }
+    }
+   },
+   "required": [
+    "file",
+    "expr"
+   ],
+   "additionalProperties": false
+  },
+  "annotations": {
+   "title": "Medir resultados",
+   "readOnlyHint": true,
+   "destructiveHint": false,
+   "openWorldHint": false
+  }
+ },
+ {
+  "name": "live_read",
+  "description": "Lee el esquema abierto ahora mismo en Qucs-S, incluidos los cambios sin guardar y la seleccion del usuario.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {},
+   "required": [],
+   "additionalProperties": false
+  },
+  "annotations": {
+   "title": "Leer el esquema abierto",
+   "readOnlyHint": true,
+   "destructiveHint": false,
+   "openWorldHint": false
+  }
+ },
+ {
+  "name": "live_edit",
+  "description": "Modifica el esquema abierto en Qucs-S. Se ve al momento y es un solo paso de deshacer. No guarda el archivo.\n\nadd: componentes con el mismo formato que create_circuit. En pins, el nombre de una red existente se une a ella,\n  \"@R1.2\" es la red a la que va el pin 2 de R1, y un nombre nuevo crea una red. Usa live_read para elegir sitio libre.\nremove: nombres de componentes que se borran, con los cables que queden sueltos.\nset_props: {\"R1\": {\"R\": \"4.7k\"}}\nlabel_nets: redes con nombre que se unen por etiqueta en vez de con cables.\nSi se borra y se anade a la vez, los cables de lo borrado se conservan para lo nuevo.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "add": {
+     "type": "array",
+     "items": {
+      "type": "object"
+     }
+    },
+    "remove": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    },
+    "set_props": {
+     "type": "object"
+    },
+    "label_nets": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    }
+   },
+   "required": [],
+   "additionalProperties": false
+  },
+  "annotations": {
+   "title": "Editar el esquema abierto",
+   "readOnlyHint": false,
+   "destructiveHint": true,
+   "openWorldHint": false
+  }
+ },
+ {
+  "name": "live_copy",
+  "description": "Copia el esquema abierto, tal como esta en pantalla, a un .sch de la carpeta de trabajo.\n\nSirve para usar despues render_schematic, simulate y measure sin tocar el archivo del usuario.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "file": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "file"
+   ],
+   "additionalProperties": false
+  },
+  "annotations": {
+   "title": "Copiar el esquema abierto",
+   "readOnlyHint": false,
+   "destructiveHint": false,
+   "openWorldHint": false
+  }
+ },
+ {
+  "name": "live_open",
+  "description": "Abre en la ventana de Qucs-S un .sch de la carpeta de trabajo, por ejemplo uno de create_circuit.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "file": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "file"
+   ],
+   "additionalProperties": false
+  },
+  "annotations": {
+   "title": "Abrir en Qucs-S",
+   "readOnlyHint": false,
+   "destructiveHint": false,
+   "openWorldHint": false
+  }
+ }
+]

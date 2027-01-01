@@ -1,0 +1,20 @@
+[package]
+name = "qucs-mcp"
+version = "0.2.0"
+edition = "2021"
+rust-version = "1.82"
+description = "Plugin de Qucs-S que permite a Claude leer, crear, editar y simular circuitos"
+license = "GPL-2.0-or-later"
+repository = "https://github.com/geeking-dev/qucs-mcp"
+
+[dependencies]
+getrandom = "0.3"
+indexmap = "2"
+regex-lite = "0.1"
+serde_json = { version = "1", features = ["preserve_order"] }
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true

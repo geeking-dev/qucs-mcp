@@ -1,11 +1,17 @@
 {
   "id": "qucs-mcp",
   "name": "Claude (MCP)",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "api": 1,
   "description": "Permite a Claude leer, crear, editar y simular circuitos en esta ventana de Qucs-S.",
   "homepage": "https://github.com/geeking-dev/qucs-mcp",
-  "runtime": { "type": "python", "min": "3.10" },
-  "entry": "main.py",
+  "runtime": { "type": "native" },
+  "entry": {
+    "linux-x64": "linux-x64/qucs-mcp",
+    "linux-arm64": "linux-arm64/qucs-mcp",
+    "windows-x64": "windows-x64/qucs-mcp.exe",
+    "macos-x64": "macos-x64/qucs-mcp",
+    "macos-arm64": "macos-arm64/qucs-mcp"
+  },
   "permissions": ["schematic.read", "schematic.edit", "document.open"]
 }

@@ -1,0 +1,88 @@
+name: build
+
+on:
+  push:
+    branches: [main, rust]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { platform: linux-x64, os: ubuntu-latest, target: x86_64-unknown-linux-musl }
+          - { platform: linux-arm64, os: ubuntu-24.04-arm, target: aarch64-unknown-linux-musl }
+          - { platform: windows-x64, os: windows-latest, target: x86_64-pc-windows-msvc }
+          - { platform: macos-arm64, os: macos-latest, target: aarch64-apple-darwin }
+          - { platform: macos-x64, os: macos-latest, target: x86_64-apple-darwin }
+    name: ${{ matrix.platform }}
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    env:
+      # Que no haga falta instalar nada: ni bibliotecas de C en Linux ni el paquete de Visual C++ en Windows
+      RUSTFLAGS: -C target-feature=+crt-static
+      MACOSX_DEPLOYMENT_TARGET: "11.0"
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup update stable && rustup default stable && rustup target add ${{ matrix.target }}
+      - name: Pruebas
+        if: matrix.platform != 'macos-x64'
+        run: cargo test --locked --target ${{ matrix.target }}
+      - run: cargo build --release --locked --target ${{ matrix.target }}
+      - name: Arranque y protocolo
+        if: matrix.platform != 'macos-x64'
+        run: python3 tests/smoke.py target/${{ matrix.target }}/release/qucs-mcp || python tests/smoke.py target/${{ matrix.target }}/release/qucs-mcp.exe
+      - run: |
+          mkdir -p out/${{ matrix.platform }}
+          cp target/${{ matrix.target }}/release/qucs-mcp${{ runner.os == 'Windows' && '.exe' || '' }} out/${{ matrix.platform }}/
+          ls -l out/*
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bin-${{ matrix.platform }}
+          path: out
+
+  package:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: bin-*
+          merge-multiple: true
+          path: bin
+      - run: tools/package.sh bin
+      - name: El paquete trae todos los sistemas
+        run: |
+          tar tzf dist/*.tar.gz
+          for p in linux-x64 linux-arm64 macos-x64 macos-arm64; do tar tzf dist/*.tar.gz "qucs-mcp/$p/qucs-mcp"; done
+          tar tzf dist/*.tar.gz qucs-mcp/windows-x64/qucs-mcp.exe
+      - run: cd dist && sha256sum *.tar.gz | tee SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: qucs-mcp
+          path: dist
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: package
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: qucs-mcp
+          path: dist
+      - run: gh release create "$TAG" dist/* --repo "$GITHUB_REPOSITORY" --title "$TAG" --generate-notes --prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}

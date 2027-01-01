@@ -16,32 +16,15 @@ make -j4 && make install
 
 En Debian o Ubuntu: `build-essential cmake flex bison gperf dos2unix qt6-base-dev qt6-tools-dev qt6-tools-dev-tools qt6-l10n-tools libqt6svg6-dev qt6-charts-dev libgl1-mesa-dev`.
 
-Para obtener el plugin, crea el paquete universal, que queda en `dist/`:
-
-```bash
-git clone https://github.com/geeking-dev/qucs-mcp.git
-cd qucs-mcp
-python3 tools/package.py
-```
+Descarga el plugin de la página de [versiones](https://github.com/geeking-dev/qucs-mcp/releases), cuando haya alguna publicada. Es un solo archivo, `qucs-mcp-X.Y.Z.tar.gz`, que vale para todos los sistemas. No necesita Python ni ninguna otra cosa.
 
 Después, en Qucs-S:
 
-1. **Tools > Plugins... > Install from file...** y elige un paquete.
+1. **Tools > Plugins... > Install from file...** y elige el archivo descargado.
 2. Pulsa **Copy** y pega la orden en un terminal, una sola vez. Conecta Claude Code con el plugin.
 3. Cierra la ventana de plugins: mientras esté abierta, Claude no puede editar.
 
 El plugin arranca y se cierra con Qucs-S. Si abres Qucs-S después que Claude Code, usa `/mcp` allí para reconectar.
-
-## Qué paquete elegir
-
-| Paquete | Descarga | Requisito |
-|---|---|---|
-| `universal` | 0,03 MB | Python 3.10 o superior |
-| `windows-x64` | 5,1 MB | Ninguno |
-| `macos-arm64` | 9,2 MB | Ninguno |
-| `linux-x64` | 13,7 MB | Ninguno |
-
-El código es el mismo en todos. El plugin no usa bibliotecas externas.
 
 ## Datos
 
@@ -51,18 +34,31 @@ El código es el mismo en todos. El plugin no usa bibliotecas externas.
 
 ## Desarrollo
 
+Está escrito en Rust (1.82 o posterior).
+
 ```bash
-python3 tests/test_windows_modules.py
-python3 tools/package.py
-python3 tools/package.py --python DIR --platform linux-x64
+cargo test
+cargo build --release
+python3 tests/smoke.py target/release/qucs-mcp
+tools/package.sh
 ```
 
-`DIR` es un Python de [python-build-standalone](https://github.com/astral-sh/python-build-standalone), por ejemplo el que descarga `uv python install`.
+`tools/package.sh` sin argumentos crea en `dist/` un paquete solo para Linux x64, para probar. El paquete completo lo crea GitHub Actions: compila y prueba en cada sistema, y al subir una etiqueta `vX.Y.Z` lo publica.
+
+| Archivo | Contenido |
+|---|---|
+| `src/qucs.rs` | Mensajes con Qucs-S |
+| `src/server.rs` | Servidor MCP por HTTP |
+| `src/tools.rs`, `src/tools.json` | Herramientas y sus descripciones |
+| `src/circuit.rs` | Colocación, cableado y comprobación |
+| `src/document.rs` | Lectura y edición del esquema abierto |
+| `src/results.rs` | Resultados de ngspice y medidas |
+| `src/catalog.rs` | Componentes admitidos |
 
 ## Estado
 
-Probado en Linux con Qucs-S 26.2.0 y ngspice 42. Los paquetes de Windows y macOS están construidos, pero no se han ejecutado en esos sistemas.
+Probado con Qucs-S 26.2.0 y ngspice 42 en Linux. En Windows y macOS solo están comprobados el arranque y el protocolo, no el uso con Qucs-S abierto.
 
 ## Licencia
 
-GPL-2.0 o posterior. Incluye datos tomados del código de [Qucs-S](https://github.com/ra3xdh/qucs_s), que usa esa licencia.
+GPL-2.0 o posterior. Incluye datos tomados del código de [Qucs-S](https://github.com/ra3xdh/qucs_s), que usa esa licencia. El paquete incluye en `THIRD-PARTY.txt` las licencias de las bibliotecas de Rust que usa.
