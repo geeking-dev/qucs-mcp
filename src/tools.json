@@ -231,7 +231,7 @@
  },
  {
   "name": "live_edit",
-  "description": "Modifica el esquema abierto en Qucs-S. Se ve al momento y es un solo paso de deshacer. No guarda el archivo.\n\nadd: componentes con el mismo formato que create_circuit. En pins, el nombre de una red existente se une a ella,\n  \"@R1.2\" es la red a la que va el pin 2 de R1, y un nombre nuevo crea una red. Usa live_read para elegir sitio libre.\nremove: nombres de componentes que se borran, con los cables que queden sueltos.\nset_props: {\"R1\": {\"R\": \"4.7k\"}}\nlabel_nets: redes con nombre que se unen por etiqueta en vez de con cables.\nSi se borra y se anade a la vez, los cables de lo borrado se conservan para lo nuevo.",
+  "description": "Modifica el esquema abierto en Qucs-S. Se ve al momento y es un solo paso de deshacer. No guarda el archivo.\n\nadd: componentes con el mismo formato que create_circuit. En pins, el nombre de una red existente se une a ella,\n  \"@R1.2\" es la red a la que va el pin 2 de R1, y un nombre nuevo crea una red. Usa live_read para elegir sitio libre.\nremove: nombres de componentes que se borran, con los cables que queden sueltos. Tambien grafica:N, dibujo:N (textos\n  incluidos) y cables:sueltos, con los nombres que da live_read.\nclear: true vacia el esquema entero: componentes, cables, graficas, textos y dibujos. Con add, empieza de cero.\nset_props: {\"R1\": {\"R\": \"4.7k\"}}\nlabel_nets: redes con nombre que se unen por etiqueta en vez de con cables.\nSi se borra y se anade a la vez, los cables de lo borrado se conservan para lo nuevo.",
   "inputSchema": {
    "type": "object",
    "properties": {
@@ -246,6 +246,9 @@
      "items": {
       "type": "string"
      }
+    },
+    "clear": {
+     "type": "boolean"
     },
     "set_props": {
      "type": "object"

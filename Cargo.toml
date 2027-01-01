@@ -1,6 +1,6 @@
 [package]
 name = "qucs-mcp"
-version = "0.2.1"
+version = "0.2.2"
 edition = "2021"
 rust-version = "1.82"
 description = "Plugin de Qucs-S que permite a Claude leer, crear, editar y simular circuitos"

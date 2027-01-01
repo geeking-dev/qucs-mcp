@@ -196,7 +196,124 @@ pub fn sections(content: &str) -> [String; 4] {
     out
 }
 
+/// Separa las graficas: cada una acaba en la linea </Tipo>
+fn split_diagrams(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut current = String::new();
+    let mut end = String::new();
+    for l in text.split_inclusive('\n') {
+        let t = l.trim();
+        if current.is_empty() {
+            if t.is_empty() {
+                continue;
+            }
+            let kind = t.trim_start_matches('<').split(' ').next().unwrap_or_default();
+            end = format!("</{kind}>");
+        }
+        current.push_str(l);
+        if t == end {
+            out.push(std::mem::take(&mut current));
+        }
+    }
+    if !current.is_empty() {
+        out.push(current);
+    }
+    out
+}
+
+/// Separa los dibujos y textos: uno por linea
+fn split_paintings(text: &str) -> Vec<String> {
+    text.split_inclusive('\n').filter(|l| !l.trim().is_empty()).map(str::to_string).collect()
+}
+
+/// Lo que se puede borrar ademas de los componentes
+pub fn is_item(name: &str) -> bool {
+    ["grafica:", "dibujo:", "cables:"].iter().any(|p| name.starts_with(p))
+}
+
 impl Document {
+    /// Una linea por cada cosa que no es un componente, con el nombre que sirve para borrarla
+    pub fn describe_items(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        let connected = reached(&self.components, &self.wires);
+        let alone = self.wires.iter().filter(|w| !connected.contains(&w.a));
+        let alone: BTreeSet<&str> = alone.map(|w| self.nets[&w.a].as_str()).collect();
+        if !alone.is_empty() {
+            let alone: Vec<&str> = alone.into_iter().collect();
+            out.push(format!("cables:sueltos (no llegan a ningun componente): {}", alone.join(", ")));
+        }
+        let graphs = split_diagrams(&self.rest[0]);
+        for (i, a) in self.diagrams.iter().enumerate() {
+            let lines = graphs.get(i).map_or("", String::as_str).lines();
+            let curves: Vec<&str> =
+                lines.filter_map(|l| l.trim().strip_prefix("<\"")?.split('"').next()).collect();
+            out.push(format!("grafica:{} en {a:?}: {}", i + 1, curves.join(", ")));
+        }
+        for (i, p) in split_paintings(&self.rest[1]).iter().enumerate() {
+            let short: String = p.trim().chars().take(100).collect();
+            out.push(format!("dibujo:{} {short}", i + 1));
+        }
+        out
+    }
+
+    /// El mismo documento sin nada dentro
+    pub fn cleared(mut self) -> Document {
+        self.components.clear();
+        self.diagrams.clear();
+        self.wires.clear();
+        self.rest = Default::default();
+        self.rename_nets();
+        self
+    }
+
+    /// Quita graficas, dibujos y cables sueltos
+    pub fn without(mut self, items: &[String]) -> Result<Document, String> {
+        let mut graphs = split_diagrams(&self.rest[0]);
+        let mut paintings = split_paintings(&self.rest[1]);
+        if graphs.len() != self.diagrams.len() {
+            return Err("No entiendo las graficas del esquema; no he cambiado nada".into());
+        }
+        let (mut no_graphs, mut no_paintings) = (BTreeSet::new(), BTreeSet::new());
+        for item in items {
+            let (kind, which) = item.split_once(':').unwrap_or((item.as_str(), ""));
+            if kind == "cables" {
+                if which != "sueltos" {
+                    return Err(format!("No existe {item}. Solo se pueden borrar cables:sueltos"));
+                }
+                let connected = reached(&self.components, &self.wires);
+                self.wires.retain(|w| connected.contains(&w.a));
+                drop_lone_grounds(&mut self.components, &self.wires);
+                continue;
+            }
+            let (total, gone) = match kind {
+                "grafica" => (graphs.len(), &mut no_graphs),
+                "dibujo" => (paintings.len(), &mut no_paintings),
+                _ => return Err(format!("No existe {item}")),
+            };
+            match which.parse::<usize>() {
+                Ok(i) if (1..=total).contains(&i) => gone.insert(i - 1),
+                _ => return Err(format!("No existe {item}. Hay {total}, numeradas desde 1")),
+            };
+        }
+        // De atras adelante, para que los numeros sigan valiendo
+        for i in no_graphs.into_iter().rev() {
+            graphs.remove(i);
+            self.diagrams.remove(i);
+        }
+        for i in no_paintings.into_iter().rev() {
+            paintings.remove(i);
+        }
+        self.rest = [graphs.concat(), paintings.concat()];
+        self.rename_nets();
+        Ok(self)
+    }
+
+    fn rename_nets(&mut self) {
+        let (nets, names) = name_nets(pins_of(&self.components), self.wires.iter());
+        self.nets = nets;
+        self.names = names;
+    }
+
     pub fn read(d: &Value) -> Result<Document, String> {
         const BAD: &str = "No entiendo lo que ha enviado Qucs-S";
         let list = |k: &str| d[k].as_array().ok_or(BAD);
@@ -305,6 +422,30 @@ fn set_properties(c: &mut Component, new: &Map<String, Value>) -> Result<(), Str
     Ok(())
 }
 
+/// Puntos de los cables que llegan, por cable, a algun componente. Las masas no cuentan.
+fn reached(components: &[Component], wires: &[Wire]) -> HashSet<Point> {
+    let mut g = Groups::default();
+    for w in wires {
+        g.join(Key::At(w.a), Key::At(w.b));
+    }
+    let pins: Vec<Point> = pins_of(components).filter(|p| !p.0).map(|p| p.1).collect();
+    let live: HashSet<usize> = pins.into_iter().map(|q| g.find(Key::At(q))).collect();
+    let mut out = HashSet::new();
+    for w in wires {
+        if live.contains(&g.find(Key::At(w.a))) {
+            out.extend([w.a, w.b]);
+        }
+    }
+    out
+}
+
+/// Quita las masas que no tocan ningun cable ni componente
+fn drop_lone_grounds(components: &mut Vec<Component>, wires: &[Wire]) {
+    let mut used: HashSet<Point> = wires.iter().flat_map(|w| [w.a, w.b]).collect();
+    used.extend(pins_of(components).filter(|p| !p.0).map(|p| p.1));
+    components.retain(|c| !c.is_ground() || c.pins.iter().any(|p| used.contains(&p.1)));
+}
+
 /// Extremos de cable sin etiqueta a los que no llega nada mas
 fn loose(components: &[Component], wires: &[Wire]) -> HashSet<Point> {
     let mut used: HashMap<Point, u32> = HashMap::new();
@@ -399,9 +540,10 @@ fn remove_loose(doc: &Document, components: &mut Vec<Component>, wires: &mut Vec
             break;
         }
     }
-    let mut used: HashSet<Point> = wires.iter().flat_map(|w| [w.a, w.b]).collect();
-    used.extend(pins_of(components).filter(|p| !p.0).map(|p| p.1));
-    components.retain(|c| !c.is_ground() || c.pins.iter().any(|p| used.contains(&p.1)));
+    // Con etiqueta o sin ella, sobra el cable que tenia componentes y ya no tiene ninguno
+    let (had, has) = (reached(&doc.components, &doc.wires), reached(components, wires));
+    wires.retain(|w| !had.contains(&w.a) || has.contains(&w.a));
+    drop_lone_grounds(components, wires);
 }
 
 /// Coloca y cablea los componentes nuevos. Devuelve las masas que ha puesto.
@@ -557,4 +699,66 @@ fn insert(
         }
     }
     Ok(made.grounds)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    const GRAPHS: &str = "<Rect 0 400 100 50 3 \"\" \"\" \"\">\n\t<\"ngspice/ac.v(out)\" #0000ff 0>\n  </Rect>\n\
+                          <Tab 200 400 100 50 3 \"\" \"\" \"\">\n\t<\"ngspice/v(in)\" #0000ff 0>\n  </Tab>\n";
+
+    /// R1 entre in y out; C1 entre out y masa
+    fn sample() -> Document {
+        let part = |name: &str, model: &str, x: i32, ports: Value| {
+            json!({"name": name, "model": model, "active": true, "selected": false, "text": [x, 120],
+                   "box": [x - 30, 90, x + 30, 110], "ports": ports, "props": [], "line": format!("<{model} {name}>")})
+        };
+        let wires = "<100 100 170 100 \"in\" 110 70 20 \"\">\n<230 100 370 100 \"out\" 240 70 20 \"\">\n\
+                     <430 100 500 100 \"\" 0 0 0 \"\">\n";
+        let text = "<Text 0 0 16 #000000 0 \"Titulo\">\n";
+        Document::read(&json!({
+            "path": "", "changed": false, "revision": "r", "diagrams": [[0, 350, 100, 400], [200, 350, 300, 400]],
+            "components": [
+                part("R1", "R", 200, json!([[170, 100], [230, 100]])),
+                part("C1", "C", 400, json!([[370, 100], [430, 100]])),
+                part("*", "GND", 500, json!([[500, 100]]))],
+            "content": format!("* \n<R R1>\n<C C1>\n<GND *>\n</>\n{wires}</>\n{GRAPHS}</>\n{text}</>\n"),
+        }))
+        .unwrap()
+    }
+
+    fn remove(doc: &Document, names: &[&str]) -> [String; 4] {
+        let names: Vec<String> = names.iter().map(|n| n.to_string()).collect();
+        sections(&edit(doc, &[], &names, &Map::new(), &[]).unwrap().content)
+    }
+
+    #[test]
+    fn labelled_wires_go_with_their_last_component() {
+        let [parts, wires, ..] = remove(&sample(), &["R1"]);
+        assert!(!wires.contains("\"in\"") && wires.contains("\"out\""), "{wires}");
+        assert!(parts.contains("GND"), "{parts}");
+        let [parts, wires, graphs, texts] = remove(&sample(), &["R1", "C1"]);
+        assert_eq!((parts.as_str(), wires.as_str()), ("", ""));
+        assert!(graphs == GRAPHS && texts.contains("Titulo"));
+    }
+
+    #[test]
+    fn everything_can_go() {
+        let d = sample().cleared();
+        assert!(d.describe_items().is_empty());
+        assert_eq!(edit(&d, &[], &[], &Map::new(), &[]).unwrap().content, "* \n</>\n</>\n</>\n</>\n");
+    }
+
+    #[test]
+    fn single_items() {
+        let items = |v: &[&str]| v.iter().map(|n| n.to_string()).collect::<Vec<_>>();
+        let d = sample().without(&items(&["grafica:1", "dibujo:1", "cables:sueltos"])).unwrap();
+        assert!(d.rest[0].starts_with("<Tab") && d.rest[1].is_empty());
+        assert_eq!((d.diagrams.len(), d.wires.len(), d.components.len()), (1, 3, 3));
+        for bad in ["grafica:0", "grafica:3", "dibujo:x", "cables:in"] {
+            assert!(sample().without(&items(&[bad])).is_err(), "{bad}");
+        }
+    }
 }

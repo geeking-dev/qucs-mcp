@@ -2,7 +2,7 @@
 //! Herramientas que ve Claude. Sus descripciones estan en tools.json.
 use crate::catalog::{self, KINDS};
 use crate::circuit::{build, check};
-use crate::document::{edit, sections, Document};
+use crate::document::{edit, is_item, sections, Document};
 use crate::{base64, qucs, results};
 use serde_json::{json, Map, Value};
 use std::collections::HashSet;
@@ -633,8 +633,10 @@ fn describe(d: &Document) -> String {
         }
         out.push(s);
     }
-    if !d.diagrams.is_empty() {
-        out.push(format!("Graficas en {:?}", d.diagrams));
+    out.extend(d.describe_items());
+    if out.len() == 1 {
+        out.push("El esquema esta vacio.".into());
+        return out.join("\n");
     }
     out.push(
         "* = seleccionado por el usuario. Las redes _xN no tienen nombre: refierete a ellas con @componente.pin".into(),
@@ -645,11 +647,18 @@ fn describe(d: &Document) -> String {
 fn live_edit(a: &Args) -> Answer {
     let empty = Map::new();
     let set_props = a.get("set_props").and_then(Value::as_object).unwrap_or(&empty);
-    let (add, remove) = (a.list("add"), a.texts("remove"));
-    if add.is_empty() && remove.is_empty() && set_props.is_empty() {
+    let add = a.list("add");
+    let (items, remove): (Vec<String>, Vec<String>) = a.texts("remove").into_iter().partition(|n| is_item(n));
+    let clear = a.flag("clear", false);
+    let nothing = items.is_empty() && remove.is_empty() && set_props.is_empty();
+    if nothing && add.is_empty() && !clear {
         return Err("No hay ningun cambio que hacer".into());
     }
+    if clear && !nothing {
+        return Err("clear ya lo borra todo: no se puede usar con remove ni set_props".into());
+    }
     let d = live_get()?;
+    let d = if clear { d.cleared() } else { d.without(&items)? };
     let e = edit(&d, add, &remove, set_props, &a.texts("label_nets"))?;
     if !e.parts.is_empty() {
         // Segunda comprobacion, con el propio Qucs-S
