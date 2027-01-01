@@ -2,7 +2,7 @@ name: build
 
 on:
   push:
-    branches: [main, rust]
+    branches: [main]
     tags: ["v*"]
   pull_request:
   workflow_dispatch:
@@ -82,7 +82,13 @@ jobs:
         with:
           name: qucs-mcp
           path: dist
-      - run: gh release create "$TAG" dist/* --repo "$GITHUB_REPOSITORY" --title "$TAG" --generate-notes --prerelease
+      # Si la version ya se ha creado desde la web, solo se le anaden los archivos
+      - run: |
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            gh release upload "$TAG" dist/* --repo "$GITHUB_REPOSITORY" --clobber
+          else
+            gh release create "$TAG" dist/* --repo "$GITHUB_REPOSITORY" --title "$TAG" --generate-notes --prerelease
+          fi
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
