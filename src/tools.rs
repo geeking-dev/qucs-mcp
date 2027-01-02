@@ -482,7 +482,6 @@ fn draw_beside(a: &Args, d: &Document) -> Answer {
     if s.wires.iter().filter_map(start).any(|x| x <= right) {
         return Err("No he podido cablearlo sin invadir el circuito que ya hay; no he cambiado nada".into());
     }
-    notes.push("Puede quedar fuera de la vista: di al usuario que pulse 0 (View > View All) para verlo todo.".into());
     s.notes.extend(notes);
     let content = d.with_added([&s.components, &s.wires, &s.diagrams, &s.paintings]);
     apply_drawing(d, &content, &s, "Dibujado a la derecha de lo que habia, sin unirlo, en")
@@ -503,6 +502,15 @@ fn rename<'a>(names: impl Iterator<Item = &'a String> + Clone, used: &mut HashSe
     out
 }
 
+/// Aviso para las versiones de Qucs-S que no saben ajustar la vista
+fn out_of_view(applied: &Value) -> &'static str {
+    if applied["showAll"] == json!(true) {
+        ""
+    } else {
+        " Puede quedar fuera de la vista: di al usuario que pulse 0 (Ver > Ver todo)."
+    }
+}
+
 fn apply_drawing(d: &Document, content: &str, s: &Schematic, done: &str) -> Answer {
     let t = TempDir::new()?;
     if let Some(p) = &d.path {
@@ -515,13 +523,14 @@ fn apply_drawing(d: &Document, content: &str, s: &Schematic, done: &str) -> Answ
         let bad = bad[..bad.len().min(8)].join("; ");
         return Err(format!("Las conexiones no coinciden, no he cambiado nada: {bad}"));
     }
-    qucs::call("schematic.apply", json!({"revision": d.revision, "content": content}))?;
+    let new = qucs::call("schematic.apply", json!({"revision": d.revision, "content": content, "showAll": true}))?;
     Ok(format!(
         "{done} el esquema abierto ({}), sin guardar. {} componentes, conexiones verificadas con Qucs-S. {} \
-         Para simularlo, medirlo o verlo usa simulate, measure y render_schematic sin file.",
+         Para simularlo, medirlo o verlo usa simulate, measure y render_schematic sin file.{}",
         d.path.as_deref().unwrap_or("sin guardar"),
         s.parts.len(),
-        s.notes.join(" ")
+        s.notes.join(" "),
+        out_of_view(&new)
     ))
 }
 
@@ -945,9 +954,12 @@ fn live_edit(a: &Args) -> Answer {
             return Err(format!("Qucs-S no ve las conexiones pedidas, no he cambiado nada: {bad}"));
         }
     }
-    let new = qucs::call("schematic.apply", json!({"revision": d.revision, "content": e.content}))?;
+    // Lo que se anade puede quedar fuera de la vista; para lo demas no se mueve
+    let added = !(add.is_empty() && analyses.is_empty() && plots.is_empty());
+    let new = qucs::call("schematic.apply", json!({"revision": d.revision, "content": e.content, "showAll": added}))?;
+    let hint = if added { out_of_view(&new) } else { "" };
     let new = Document::read(&new)?;
-    Ok(format!("Cambio aplicado en Qucs-S, sin guardar. {}\n{}", e.notes.join(" "), describe(&new)))
+    Ok(format!("Cambio aplicado en Qucs-S, sin guardar. {}{hint}\n{}", e.notes.join(" "), describe(&new)))
 }
 
 fn live_copy(file: &str) -> Answer {
