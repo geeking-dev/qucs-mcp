@@ -169,6 +169,7 @@ fn pins_of(components: &[Component]) -> impl Iterator<Item = (bool, Point)> + '_
     components.iter().flat_map(|c| c.pins.iter().map(|p| (c.is_ground(), p.1)))
 }
 
+#[derive(Clone)]
 pub struct Document {
     pub path: Option<String>,
     pub changed: bool,
@@ -258,6 +259,45 @@ impl Document {
 
     pub fn is_empty(&self) -> bool {
         self.components.is_empty() && self.wires.is_empty() && self.rest.iter().all(|r| r.trim().is_empty())
+    }
+
+    /// Borde derecho de todo lo dibujado y altura del primer componente
+    pub fn corner(&self) -> (i32, i32) {
+        let mut right: Vec<i32> = self.diagrams.iter().map(|d| d[2]).collect();
+        right.extend(self.wires.iter().flat_map(|w| [w.a.0, w.b.0, w.at.0 + 9 * chars(&w.name)]));
+        for c in &self.components {
+            let b = c.body(&self.nets);
+            right.push(b.area[2].max(b.text_area()[2]));
+        }
+        for p in split_paintings(&self.rest[1]) {
+            let n: Vec<i32> = p.split_whitespace().skip(1).map_while(|w| w.parse().ok()).collect();
+            let text = p.split('"').nth(1).map_or(0, chars);
+            // <Text x y tamano ...> o <Figura x y ancho alto ...>
+            right.push(match n[..] {
+                [x, _, size] if p.trim().starts_with("<Text") => x + size * text,
+                [x, _, width, ..] => x + width.max(0),
+                _ => continue,
+            });
+        }
+        let first = self.components.iter().filter(|c| !c.model.starts_with('.') && !c.is_ground());
+        let top = first.map(|c| (c.area[1] + c.area[3]) / 2).min();
+        (right.into_iter().max().unwrap_or(0), top.unwrap_or(100))
+    }
+
+    /// Nombres de componentes y de redes que ya estan en uso, en minusculas
+    pub fn used_names(&self) -> (HashSet<String>, HashSet<String>) {
+        let parts = self.components.iter().map(|c| c.name.to_lowercase()).collect();
+        (parts, self.names.iter().map(|n| n.to_lowercase()).collect())
+    }
+
+    /// El contenido actual con lineas nuevas al final de cada seccion
+    pub fn with_added(&self, added: [&[String]; 4]) -> String {
+        let parts: Vec<String> = self.components.iter().map(|c| c.line.clone()).collect();
+        let wires: Vec<String> = self.wires.iter().map(Wire::line).collect();
+        let text = |lines: &[String]| lines.iter().map(|l| format!("{l}\n")).collect::<String>();
+        let old = [text(&parts), text(&wires), self.rest[0].clone(), self.rest[1].clone()];
+        let body: String = old.iter().zip(added).map(|(o, n)| format!("{o}{}</>\n", text(n))).collect();
+        format!("* \n{body}")
     }
 
     /// El mismo documento sin nada dentro

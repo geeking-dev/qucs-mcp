@@ -5,20 +5,21 @@ use crate::circuit::{build, check, Schematic};
 use crate::document::{edit, is_item, sections, Document};
 use crate::{base64, qucs, results};
 use serde_json::{json, Map, Value};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
 use std::fs;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
 pub const INSTRUCTIONS: &str = "Crea, edita y simula circuitos en la ventana de Qucs-S que el usuario tiene abierta. \
 Para un circuito nuevo: list_components, create_circuit, render_schematic para revisar el dibujo, simulate y \
-measure. El circuito nuevo va en el esquema abierto si esta vacio; no crees otro archivo si el usuario no lo pide. \
+measure. El circuito nuevo va en el esquema abierto si esta vacio; si tiene algo, pregunta cada vez \
+donde lo quiere: la respuesta para un circuito no vale para el siguiente. \
 Estas tres, sin file, trabajan sobre el esquema de la ventana tal como se ve, guardado o no. Compara siempre lo medido con el objetivo y corrige antes de darlo por bueno. \
 Di que modelos son ideales. Si el usuario habla del esquema que tiene abierto, usa live_read y live_edit. \
 Nada de lo que haces en la ventana se guarda en su archivo: se deshace con Ctrl+Z y lo guarda el usuario.";
@@ -339,43 +340,52 @@ fn list_components(name: &str) -> Answer {
            OpAmp es ideal: ganancia G y salida limitada a +-Umax, referida a masa.")
 }
 
+/// Codigo de la ultima pregunta al usuario. Vale para un solo circuito.
+static ASKED: Mutex<Option<String>> = Mutex::new(None);
+
 fn create_circuit(a: &Args) -> Answer {
-    let place = a.text("where");
-    if !["", "replace", "new"].contains(&place) {
-        return Err("where debe ser replace o new".into());
+    let (place, said) = (a.text("where"), !a.text("user_said").trim().is_empty());
+    if !["", "replace", "beside", "new"].contains(&place) {
+        return Err("where debe ser replace, beside o new".into());
     }
-    if !place.is_empty() && a.text("user_said").trim().is_empty() {
-        return Err("No he cambiado nada. Repite sin where: si el esquema abierto esta vacio, el circuito va ahi, aunque su \
-                    archivo guarde otro circuito (la ventana no se guarda sola y se recupera con Ctrl+Z); si tiene algo, te \
-                    dire que preguntes. Usa where solo si el usuario ha dicho donde lo quiere, y pon sus palabras en \
-                    user_said."
-            .into());
-    }
-    if place != "new" {
+    let d = match qucs::call("schematic.get", json!({})) {
+        Ok(shown) => Document::read(&shown)?,
         // Sin un esquema a la vista solo se puede crear un archivo
-        match (place, qucs::call("schematic.get", json!({}))) {
-            ("replace", Err(e)) => return Err(e),
-            (_, Err(_)) => {}
-            (_, Ok(shown)) => {
-                let d = Document::read(&shown)?;
-                let empty = d.is_empty();
-                if !empty && place.is_empty() {
-                    return Err(format!(
-                        "PREGUNTA AL USUARIO. El esquema abierto ({}) ya tiene contenido y no he cambiado nada. Opciones: \
-                         sustituirlo (repite con where=\"replace\" y su respuesta en user_said; se recupera con Ctrl+Z), anadir el circuito al que hay \
-                         (live_edit con add, analyses y plots, en sitio libre y con nombres y redes que no coincidan) o \
-                         crearlo en un archivo nuevo (where=\"new\" y user_said).",
-                        d.path.as_deref().unwrap_or("sin guardar")
-                    ));
-                }
-                // Qucs-S cierra solo el esquema vacio y sin nombre al abrir otro
-                if !empty || d.path.is_some() {
-                    return draw(a, &d);
-                }
-            }
+        Err(e) if ["replace", "beside"].contains(&place) => return Err(e),
+        Err(_) => return create_file(a),
+    };
+    if d.is_empty() {
+        if place == "new" && !said {
+            return Err("No he cambiado nada. Repite sin where: el esquema abierto esta vacio y el circuito va ahi, aunque su \
+                        archivo guarde otro (la ventana no se guarda sola y se recupera con Ctrl+Z). Usa where=\"new\" solo \
+                        si el usuario ha pedido otro archivo, con sus palabras en user_said."
+                .into());
         }
+        // Qucs-S cierra solo el esquema vacio y sin nombre al abrir otro
+        return if place == "new" || d.path.is_none() { create_file(a) } else { draw(a, &d) };
     }
-    create_file(a)
+    let asked = qucs::lock(&ASKED).take();
+    if place.is_empty() || !said || asked.is_none() || asked.as_deref() != Some(a.text("code")) {
+        let mut key = [0u8; 4];
+        getrandom::fill(&mut key).map_err(|e| e.to_string())?;
+        let code = base64::encode_url(&key);
+        *qucs::lock(&ASKED) = Some(code.clone());
+        return Err(format!(
+            "PREGUNTA AL USUARIO donde quiere este circuito. El esquema abierto ({}) ya tiene contenido y no he cambiado nada.\n\
+             Pregunta aunque ya respondiera lo mismo para otro circuito: cada respuesta vale solo para uno. No hace falta \
+             solo si lo ha dicho en la peticion de este circuito o ha pedido expresamente hacerlo siempre igual.\n\
+             Opciones: dibujarlo al lado de lo que hay (where=\"beside\"), sustituir lo que hay (\"replace\", se recupera con \
+             Ctrl+Z) o crearlo en un archivo nuevo (\"new\").\n\
+             Despues repite la llamada con where, user_said (sus palabras sobre este circuito) y code=\"{code}\", que vale \
+             una vez.",
+            d.path.as_deref().unwrap_or("sin guardar")
+        ));
+    }
+    match place {
+        "replace" => draw(a, &d),
+        "beside" => draw_beside(a, &d),
+        _ => create_file(a),
+    }
 }
 
 fn build_from(a: &Args) -> Result<Schematic, String> {
@@ -385,17 +395,121 @@ fn build_from(a: &Args) -> Result<Schematic, String> {
 /// Dibuja el circuito en la ventana, en lugar de lo que haya
 fn draw(a: &Args, d: &Document) -> Answer {
     let s = build_from(a)?;
-    let section = |lines: &[String]| lines.iter().map(|l| format!("{l}\n")).collect::<String>() + "</>\n";
-    let content = format!(
-        "* \n{}{}{}{}",
-        section(&s.components),
-        section(&s.wires),
-        section(&s.diagrams),
-        section(&s.paintings)
-    );
+    let empty = d.clone().cleared();
+    apply_drawing(d, &empty.with_added([&s.components, &s.wires, &s.diagrams, &s.paintings]), &s, "Dibujado en")
+}
+
+/// Dibuja el circuito a la derecha de lo que hay, sin unirlo: cambia los nombres que coincidan
+fn draw_beside(a: &Args, d: &Document) -> Answer {
+    let (right, top) = d.corner();
+    let (mut parts, mut nets) = d.used_names();
+    let mut components = a.list("components").to_vec();
+    let mut new_nets: Vec<String> = Vec::new();
+    for c in &components {
+        for n in c["pins"].as_object().into_iter().flat_map(|p| p.values()).filter_map(Value::as_str) {
+            if !new_nets.iter().any(|x| x == n) {
+                new_nets.push(n.into());
+            }
+        }
+    }
+    let new_parts: Vec<String> = components.iter().filter_map(|c| c["name"].as_str()).map(str::to_string).collect();
+    let fixed = |n: &str| n.eq_ignore_ascii_case("gnd") || n.starts_with('_');
+    let net_names = rename(new_nets.iter().filter(|n| !fixed(n)), &mut nets);
+    let part_names = rename(new_parts.iter(), &mut parts);
+
+    let at = |c: &Value, i: usize| c["at"][i].as_i64();
+    let left = components.iter().filter_map(|c| at(c, 0)).min().ok_or("Falta at en los componentes")?;
+    let high = components.iter().filter_map(|c| at(c, 1)).min().ok_or("Falta at en los componentes")?;
+    let round = |n: i64| n.div_euclid(10) * 10;
+    let (dx, dy) = (round(i64::from(right) + 250 - left), round(i64::from(top) - high));
+    for c in &mut components {
+        if let (Some(x), Some(y)) = (at(c, 0), at(c, 1)) {
+            c["at"] = json!([x + dx, y + dy]);
+        }
+        if let Some(n) = c["name"].as_str().and_then(|n| part_names.get(n)) {
+            c["name"] = json!(n);
+        }
+        for n in c.get_mut("pins").and_then(Value::as_object_mut).into_iter().flat_map(|p| p.values_mut()) {
+            if let Some(new) = n.as_str().and_then(|n| net_names.get(n)) {
+                *n = json!(new);
+            }
+        }
+    }
+    let labels: Vec<String> =
+        a.texts("label_nets").into_iter().map(|n| net_names.get(&n).cloned().unwrap_or(n)).collect();
+    let mut plots = a.list("plots").to_vec();
+    for v in plots.iter_mut().filter_map(|p| p["vectors"].as_array_mut()).flatten() {
+        let Some(text) = v.as_str() else { continue };
+        let names = if text.to_lowercase().starts_with("i(") { &part_names } else { &net_names };
+        let inner = text.get(2..text.len().saturating_sub(1)).unwrap_or_default();
+        if let Some((_, new)) = names.iter().find(|n| n.0.eq_ignore_ascii_case(inner)) {
+            *v = json!(format!("{}{new})", &text[..2]));
+        }
+    }
+    // Qucs-S simula todo el esquema a la vez: los analisis que ya hay valen para los dos circuitos
+    let mut notes = Vec::new();
+    let mut analyses = Vec::new();
+    for x in a.list("analyses") {
+        let model = match x["type"].as_str() {
+            Some("tran") => ".TR",
+            Some("ac") => ".AC",
+            _ => ".DC",
+        };
+        match d.components.iter().find(|c| c.model == model) {
+            Some(c) => {
+                let props: Vec<String> = c.props.iter().filter(|p| p.2).map(|p| format!("{}={}", p.0, p.1)).collect();
+                notes.push(format!(
+                    "Se usa la simulacion {} que ya habia ({}); si no sirve para los dos circuitos, cambiala con live_edit y set_props.",
+                    c.name,
+                    props.join(", ")
+                ));
+            }
+            None => analyses.push(x.clone()),
+        }
+    }
+    let mut changed: Vec<String> = part_names.iter().map(|(a, b)| format!("{a} es {b}")).collect();
+    changed.extend(net_names.iter().map(|(a, b)| format!("la red {a} es {b}")));
+    changed.sort_unstable();
+    if !changed.is_empty() {
+        notes.push(format!("Nombres cambiados porque ya se usaban: {}.", changed.join(", ")));
+    }
+
+    let mut s = build(&components, &labels, &analyses, &plots, a.text("title"))?;
+    let start = |w: &String| {
+        let mut n = w.trim_start_matches('<').split(' ').filter_map(|n| n.parse::<i32>().ok());
+        n.next().into_iter().chain(n.nth(1)).min()
+    };
+    if s.wires.iter().filter_map(start).any(|x| x <= right) {
+        return Err("No he podido cablearlo sin invadir el circuito que ya hay; no he cambiado nada".into());
+    }
+    notes.push("Puede quedar fuera de la vista: di al usuario que pulse 0 (View > View All) para verlo todo.".into());
+    s.notes.extend(notes);
+    let content = d.with_added([&s.components, &s.wires, &s.diagrams, &s.paintings]);
+    apply_drawing(d, &content, &s, "Dibujado a la derecha de lo que habia, sin unirlo, en")
+}
+
+/// Nombres nuevos para los que ya estan en uso: R1 pasa a R2, out pasa a out2
+fn rename<'a>(names: impl Iterator<Item = &'a String> + Clone, used: &mut HashSet<String>) -> HashMap<String, String> {
+    let taken = used.clone();
+    used.extend(names.clone().map(|n| n.to_lowercase()));
+    let mut out = HashMap::new();
+    for n in names.filter(|n| taken.contains(&n.to_lowercase())) {
+        let base = n.trim_end_matches(|c: char| c.is_ascii_digit());
+        let free = (2..).map(|i| format!("{base}{i}")).find(|x| !used.contains(&x.to_lowercase()));
+        let free = free.expect("siempre queda un numero libre");
+        used.insert(free.to_lowercase());
+        out.insert(n.clone(), free);
+    }
+    out
+}
+
+fn apply_drawing(d: &Document, content: &str, s: &Schematic, done: &str) -> Answer {
     let t = TempDir::new()?;
+    if let Some(p) = &d.path {
+        copy_siblings(Path::new(p), &t.0);
+    }
     let f = t.0.join("zz_live_check.sch");
-    write_text(&f, &as_file(&content, "live"))?;
+    write_text(&f, &as_file(content, "live"))?;
     let bad = check(&s.parts, &netlist(&f)?);
     if !bad.is_empty() {
         let bad = bad[..bad.len().min(8)].join("; ");
@@ -403,7 +517,7 @@ fn draw(a: &Args, d: &Document) -> Answer {
     }
     qucs::call("schematic.apply", json!({"revision": d.revision, "content": content}))?;
     Ok(format!(
-        "Dibujado en el esquema abierto ({}), sin guardar. {} componentes, conexiones verificadas con Qucs-S. {} \
+        "{done} el esquema abierto ({}), sin guardar. {} componentes, conexiones verificadas con Qucs-S. {} \
          Para simularlo, medirlo o verlo usa simulate, measure y render_schematic sin file.",
         d.path.as_deref().unwrap_or("sin guardar"),
         s.parts.len(),
@@ -876,6 +990,14 @@ mod tests {
         let text = "tran 1e-6 1e-3\nshell rm x\nac dec 10 1 1k; shell x\n  OP\noption x\nop\ndc `x`\n";
         let got: Vec<&str> = analysis_commands(text).iter().map(|c| c.0).collect();
         assert_eq!(got, ["tran", "op"]);
+    }
+
+    #[test]
+    fn names_in_use_change() {
+        let mut used: HashSet<String> = ["r1", "r2", "out", "cmp"].map(String::from).into();
+        let names = ["R1", "R3", "CMP", "Out", "in"].map(String::from);
+        let new = rename(names.iter(), &mut used);
+        assert_eq!((new.len(), &*new["R1"], &*new["CMP"], &*new["Out"]), (3, "R4", "CMP2", "Out2"));
     }
 
     #[test]
