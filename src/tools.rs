@@ -18,8 +18,9 @@ use std::time::{Duration, Instant};
 
 pub const INSTRUCTIONS: &str = "Crea, edita y simula circuitos en la ventana de Qucs-S que el usuario tiene abierta. \
 Para un circuito nuevo: list_components, create_circuit, render_schematic para revisar el dibujo, simulate y \
-measure. El circuito nuevo va en el esquema abierto si esta vacio; si tiene algo, pregunta cada vez \
-donde lo quiere: la respuesta para un circuito no vale para el siguiente. \
+measure. El circuito nuevo va en el esquema abierto si esta vacio; llama siempre \
+a create_circuit sin preguntar antes, y pregunta donde lo quiere solo si la respuesta lo pide, cada vez que lo pida. \
+No supongas lo que hay en la ventana por lo anterior de la conversacion: el usuario puede haberla cambiado o cerrado. \
 Estas tres, sin file, trabajan sobre el esquema de la ventana tal como se ve, guardado o no. Compara siempre lo medido con el objetivo y corrige antes de darlo por bueno. \
 Di que modelos son ideales. Si el usuario habla del esquema que tiene abierto, usa live_read y live_edit. \
 Nada de lo que haces en la ventana se guarda en su archivo: se deshace con Ctrl+Z y lo guarda el usuario.";
