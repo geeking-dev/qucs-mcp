@@ -74,6 +74,8 @@ with tempfile.TemporaryDirectory() as tmp:
         bad, text = tool("live_edit", **args)
         assert not bad and applied[-1] == "* \n" + "</>\n" * 4, (text, applied[-1])
     assert tool("live_edit", clear=True, remove=["R1"])[0] and tool("live_edit", remove=["grafica:1"])[0]
+    bad, text = tool("create_circuit", file="otro.sch", components=[])
+    assert bad and "PREGUNTA AL USUARIO" in text and not (work / "mcp" / "otro.sch").exists(), text
     bad, text = tool("live_copy", file="copia.sch")
     copy = work / "mcp" / "copia.sch"
     assert not bad and copy.is_file() and "\\\\?\\" not in text, text

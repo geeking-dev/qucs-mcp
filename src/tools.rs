@@ -1,13 +1,14 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 //! Herramientas que ve Claude. Sus descripciones estan en tools.json.
 use crate::catalog::{self, KINDS};
-use crate::circuit::{build, check};
+use crate::circuit::{build, check, Schematic};
 use crate::document::{edit, is_item, sections, Document};
 use crate::{base64, qucs, results};
 use serde_json::{json, Map, Value};
 use std::collections::HashSet;
 use std::ffi::OsStr;
 use std::fs;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -16,14 +17,16 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 pub const INSTRUCTIONS: &str = "Crea, edita y simula circuitos en la ventana de Qucs-S que el usuario tiene abierta. \
-Para un circuito nuevo: list_components, create_circuit (se abre solo en Qucs-S), render_schematic para revisar \
-el dibujo, simulate y measure. Compara siempre lo medido con el objetivo y corrige antes de darlo por bueno. \
-Di que modelos son ideales. Si el usuario habla del esquema que tiene abierto, usa live_read y live_edit; para \
-simularlo, live_copy y despues simulate y measure sobre la copia.";
+Para un circuito nuevo: list_components, create_circuit, render_schematic para revisar el dibujo, simulate y \
+measure. Estas tres, sin file, trabajan sobre el esquema de la ventana tal como se ve, guardado o no. Compara siempre lo medido con el objetivo y corrige antes de darlo por bueno. \
+Di que modelos son ideales. Si el usuario habla del esquema que tiene abierto, usa live_read y live_edit. \
+Nada de lo que haces en la ventana se guarda en su archivo: se deshace con Ctrl+Z y lo guarda el usuario.";
 
 /// Archivos que un esquema puede necesitar a su lado
 const SIBLINGS: &[&str] = &["sch", "lib", "cir", "ckt", "inc", "mod", "sp", "s1p", "s2p", "va"];
 const ANALYSES: &[&str] = &["tran", "ac", "op", "dc"];
+/// En la carpeta de resultados, la version del esquema de la ventana que se simulo
+const REVISION: &str = "revision.txt";
 
 pub struct Config {
     pub qucs: PathBuf,
@@ -124,7 +127,7 @@ pub fn run(name: &str, args: &Map<String, Value>) -> Result<Output, String> {
     let text = match name {
         "list_components" => list_components(a.text("type")),
         "create_circuit" => create_circuit(&a),
-        "get_netlist" => netlist(&existing(file)?),
+        "get_netlist" => netlist(&Source::new(file)?.sch),
         "read_schematic" => read_schematic(file),
         "render_schematic" => return render_schematic(file).map(Output::Png),
         "simulate" => simulate(file, a.get("timeout_s").and_then(Value::as_i64).unwrap_or(180)),
@@ -336,18 +339,80 @@ fn list_components(name: &str) -> Answer {
 }
 
 fn create_circuit(a: &Args) -> Answer {
+    let place = a.text("where");
+    if !["", "replace", "new"].contains(&place) {
+        return Err("where debe ser replace o new".into());
+    }
+    if place != "new" {
+        // Sin un esquema a la vista solo se puede crear un archivo
+        match (place, qucs::call("schematic.get", json!({}))) {
+            ("replace", Err(e)) => return Err(e),
+            (_, Err(_)) => {}
+            (_, Ok(shown)) => {
+                let d = Document::read(&shown)?;
+                let empty = d.is_empty();
+                if !empty && place.is_empty() {
+                    return Err(format!(
+                        "PREGUNTA AL USUARIO. El esquema abierto ({}) ya tiene contenido y no he cambiado nada. Opciones: \
+                         sustituirlo (repite con where=\"replace\"; se recupera con Ctrl+Z), anadir el circuito al que hay \
+                         (live_edit con add, analyses y plots, en sitio libre y con nombres y redes que no coincidan) o \
+                         crearlo en un archivo nuevo (where=\"new\").",
+                        d.path.as_deref().unwrap_or("sin guardar")
+                    ));
+                }
+                // Qucs-S cierra solo el esquema vacio y sin nombre al abrir otro
+                if !empty || d.path.is_some() {
+                    return draw(a, &d);
+                }
+            }
+        }
+    }
+    create_file(a)
+}
+
+fn build_from(a: &Args) -> Result<Schematic, String> {
+    build(a.list("components"), &a.texts("label_nets"), a.list("analyses"), a.list("plots"), a.text("title"))
+}
+
+/// Dibuja el circuito en la ventana, en lugar de lo que haya
+fn draw(a: &Args, d: &Document) -> Answer {
+    let s = build_from(a)?;
+    let section = |lines: &[String]| lines.iter().map(|l| format!("{l}\n")).collect::<String>() + "</>\n";
+    let content = format!(
+        "* \n{}{}{}{}",
+        section(&s.components),
+        section(&s.wires),
+        section(&s.diagrams),
+        section(&s.paintings)
+    );
+    let t = TempDir::new()?;
+    let f = t.0.join("zz_live_check.sch");
+    write_text(&f, &as_file(&content, "live"))?;
+    let bad = check(&s.parts, &netlist(&f)?);
+    if !bad.is_empty() {
+        let bad = bad[..bad.len().min(8)].join("; ");
+        return Err(format!("Las conexiones no coinciden, no he cambiado nada: {bad}"));
+    }
+    qucs::call("schematic.apply", json!({"revision": d.revision, "content": content}))?;
+    Ok(format!(
+        "Dibujado en el esquema abierto ({}), sin guardar. {} componentes, conexiones verificadas con Qucs-S. {} \
+         Para simularlo, medirlo o verlo usa simulate, measure y render_schematic sin file.",
+        d.path.as_deref().unwrap_or("sin guardar"),
+        s.parts.len(),
+        s.notes.join(" ")
+    ))
+}
+
+fn create_file(a: &Args) -> Answer {
+    if a.text("file").is_empty() {
+        return Err("Falta file: el nombre del archivo nuevo".into());
+    }
     let sch = path(a.text("file"))?;
     let base = sch.file_stem().unwrap_or_default().to_string_lossy();
     if sch.exists() && !a.flag("overwrite", false) {
         return Err(format!("{base}.sch ya existe. Usa overwrite=true (se guarda copia .bak)."));
     }
-    let s = build(
-        a.list("components"),
-        &a.texts("label_nets"),
-        a.list("analyses"),
-        a.list("plots"),
-        a.text("title"),
-    )?;
+    let s = build_from(a)?;
     let section = |name: &str, lines: &[String]| {
         let body: String = lines
             .iter()
@@ -405,16 +470,16 @@ fn read_schematic(file: &str) -> Answer {
 }
 
 fn render_schematic(file: &str) -> Result<Vec<u8>, String> {
-    let sch = existing(file)?;
+    let source = Source::new(file)?;
     let t = TempDir::new()?;
     let out = t.0.join("s.png");
-    run_qucs(&["-p".as_ref(), "-i".as_ref(), sch.as_ref(), "-o".as_ref(), out.as_ref()])?;
+    run_qucs(&["-p".as_ref(), "-i".as_ref(), source.sch.as_ref(), "-o".as_ref(), out.as_ref()])?;
     fs::read(&out).map_err(because("Qucs-S no ha creado la imagen"))
 }
 
 /// Analisis del netlist que se ejecutan; cualquier otra orden se ignora
-fn analysis_commands(control: &str) -> Vec<(&str, &str)> {
-    let mut out: Vec<(&str, &str)> = Vec::new();
+fn analysis_commands(control: &str) -> Vec<(&'static str, &str)> {
+    let mut out: Vec<(&'static str, &str)> = Vec::new();
     for l in control.lines().map(str::trim) {
         let word = l.split_whitespace().next().unwrap_or_default();
         let kind = ANALYSES.iter().find(|k| k.eq_ignore_ascii_case(word));
@@ -425,26 +490,78 @@ fn analysis_commands(control: &str) -> Vec<(&str, &str)> {
     out
 }
 
+/// Esquema con el que trabajan las herramientas: un archivo, o una copia de lo que hay en la ventana
+struct Source {
+    sch: PathBuf,
+    results: PathBuf,
+    live: Option<Value>,
+    _dir: Option<TempDir>,
+}
+
+impl Source {
+    /// Sin nombre, o con el del esquema que esta a la vista, usa la ventana
+    fn new(file: &str) -> Result<Source, String> {
+        let asked = if file.is_empty() { None } else { Some(path(file)?) };
+        if let Some(sch) = asked {
+            let status = qucs::call("document.status", json!({})).unwrap_or_default();
+            if shown_path(&status).as_ref() != Some(&sch) {
+                let sch = existing(file)?;
+                return Ok(Source { results: sch.with_extension("results"), sch, live: None, _dir: None });
+            }
+        }
+        let live = qucs::call("schematic.get", json!({}))?;
+        let origin = shown_path(&live);
+        let dir = TempDir::new()?;
+        if let Some(p) = &origin {
+            copy_siblings(p, &dir.0);
+        }
+        let sch = dir.0.join("zz_live.sch");
+        write_text(&sch, &as_file(live["content"].as_str().unwrap_or_default(), "live"))?;
+        Ok(Source { sch, results: live_results(origin.as_deref())?, live: Some(live), _dir: Some(dir) })
+    }
+}
+
+/// Archivo del esquema que esta a la vista, si tiene
+fn shown_path(status: &Value) -> Option<PathBuf> {
+    status["path"].as_str().filter(|p| !p.is_empty()).and_then(|p| canonical(Path::new(p)).ok())
+}
+
+/// Los resultados van siempre a la carpeta de trabajo, aunque el esquema este en otra
+fn live_results(origin: Option<&Path>) -> Result<PathBuf, String> {
+    let base = path("ventana.sch")?;
+    Ok(match origin {
+        Some(p) if base.parent().is_some_and(|w| p.starts_with(w)) => p.with_extension("results"),
+        Some(p) => {
+            let mut h = DefaultHasher::new();
+            p.hash(&mut h);
+            base.with_file_name(format!("ventana-{:016x}.results", h.finish()))
+        }
+        None => base.with_extension("results"),
+    })
+}
+
 fn simulate(file: &str, timeout: i64) -> Answer {
-    let sch = existing(file)?;
-    let net = netlist(&sch)?;
+    let source = Source::new(file)?;
+    let net = netlist(&source.sch)?;
     let (head, rest) = net.split_once(".control").unwrap_or((&net, ""));
     let commands = analysis_commands(rest);
     if commands.is_empty() {
         return Err("El esquema no tiene ningun analisis tran, ac, op o dc".into());
     }
-    let dir = sch.with_extension("results");
-    fs::create_dir_all(&dir).map_err(because("No puedo crear la carpeta de resultados"))?;
+    let dir = &source.results;
+    fs::create_dir_all(dir).map_err(because("No puedo crear la carpeta de resultados"))?;
     for k in ANALYSES {
         let _ = fs::remove_file(dir.join(format!("{k}.raw")));
     }
+    let revision = source.live.as_ref().and_then(|l| l["revision"].as_str()).unwrap_or_default();
+    write_text(&dir.join(REVISION), revision)?;
     let orders: String = commands.iter().map(|(k, c)| format!("{c}\nwrite {k}.raw all\n")).collect();
     write_text(
         &dir.join("sim.cir"),
         &format!("{head}.control\nset filetype=binary\n{orders}quit\n.endc\n.end\n"),
     )?;
     let mut c = Command::new(&config().ngspice);
-    c.args(["-b", "sim.cir"]).current_dir(&dir);
+    c.args(["-b", "sim.cir"]).current_dir(dir);
     let r = execute(c, Duration::from_secs(timeout.clamp(5, 1800) as u64)).map_err(|e| match e {
         Trouble::Missing => "No encuentro ngspice. Revisa su ruta en Simulation > Simulators Settings.".to_string(),
         Trouble::Timeout => format!("ngspice ha superado {timeout} s. Reduce Stop o aumenta MaxStep."),
@@ -473,7 +590,7 @@ fn simulate(file: &str, timeout: i64) -> Answer {
         }
         runs.push((k, v));
     }
-    out.push(show_results(&sch, rest, &runs).unwrap_or_else(|e| format!("Las graficas del esquema no se han actualizado: {e}")));
+    out.push(show_results(&source, rest, &runs).unwrap_or_else(|e| format!("Las graficas del esquema no se han actualizado: {e}")));
     let hints = ["error", "warning", "singular", "too small", "abort"];
     let warnings: Vec<&str> = log
         .lines()
@@ -490,14 +607,24 @@ fn simulate(file: &str, timeout: i64) -> Answer {
 }
 
 /// Guarda los resultados donde los buscan las graficas del esquema y las refresca si esta a la vista
-fn show_results(sch: &Path, control: &str, runs: &[(&str, results::Vectors)]) -> Answer {
-    let text = read_text(sch)?;
+fn show_results(source: &Source, control: &str, runs: &[(&str, results::Vectors)]) -> Answer {
+    let text = read_text(&source.sch)?;
     if runs.is_empty() {
         return Err("no hay resultados".into());
     }
-    let name = dataset_name(&text).ok_or("el esquema no indica un archivo de datos valido")?;
+    // El nombre de los datos solo esta en el archivo, no en lo que envia la ventana
+    let file = match &source.live {
+        None => source.sch.clone(),
+        Some(live) => match shown_path(live) {
+            Some(p) => p,
+            None if curves(&text).next().is_none() => return Ok("El esquema no tiene graficas.".into()),
+            None => return Ok("Graficas sin rellenar: el esquema no se ha guardado nunca. El usuario debe guardarlo (Ctrl+S) y hay que volver a simular.".into()),
+        },
+    };
+    let properties = read_text(&file)?;
+    let name = dataset_name(&properties).ok_or("el esquema no indica un archivo de datos valido")?;
     let data = results::dataset(runs, &wanted(control, &text), &config().version);
-    let target = sch.with_file_name(format!("{name}.ngspice"));
+    let target = file.with_file_name(format!("{name}.ngspice"));
     let missing: Vec<String> = curves(&text)
         .map(|c| c.split('@').next().unwrap_or(c).to_lowercase())
         .filter(|c| !c.contains(':') && !data.contains(&format!("dep {c} ")))
@@ -508,24 +635,23 @@ fn show_results(sch: &Path, control: &str, runs: &[(&str, results::Vectors)]) ->
         return Ok(format!("Graficas sin actualizar: {missing} solo lo calcula Qucs-S. El usuario debe pulsar F2."));
     }
     // Se cambia de golpe, para que Qucs-S no lo lea a medias
-    let tmp = sch.with_file_name(format!(".{name}.tmp"));
+    let tmp = file.with_file_name(format!(".{name}.tmp"));
     write_text(&tmp, &data)?;
     fs::rename(&tmp, &target).map_err(|e| {
         let _ = fs::remove_file(&tmp);
         because("No puedo guardar los datos")(e)
     })?;
-    let shown = qucs::call("document.status", json!({})).ok().filter(|d| {
-        d["path"].as_str().filter(|p| !p.is_empty()).and_then(|p| canonical(Path::new(p)).ok()).as_deref() == Some(sch)
-    });
-    let mut out = match shown {
-        Some(d) if d["changed"] == json!(true) => {
-            "Graficas: datos listos, pero el esquema abierto tiene cambios sin guardar y no lo he recargado.".into()
-        }
-        Some(_) => match open(sch) {
-            Ok(()) => "Graficas: datos listos y esquema recargado. Si se ven vacias, basta con cambiar de pestana y volver.".into(),
-            Err(e) => format!("Graficas: datos listos, pero no he podido recargar el esquema: {e}"),
-        },
-        None => "Graficas: datos listos; se veran al abrir el esquema.".to_string(),
+    if curves(&text).next().is_none() {
+        return Ok("El esquema no tiene graficas.".into());
+    }
+    let Some(live) = &source.live else {
+        return Ok("Graficas: datos listos; se veran al abrir el esquema.".into());
+    };
+    // Aplicar el mismo contenido vuelve a leer los datos y conserva el historial de deshacer, al contrario que recargar
+    let same = json!({"revision": live["revision"], "content": live["content"]});
+    let mut out = match qucs::call("schematic.apply", same) {
+        Ok(_) => "Graficas actualizadas en la ventana.".to_string(),
+        Err(e) => format!("Graficas: datos listos, pero no he podido refrescar la ventana: {e}"),
     };
     if !missing.is_empty() {
         out += &format!(" Salvo {missing}: para verlo el usuario debe pulsar F2.");
@@ -562,14 +688,30 @@ fn brief(x: f64) -> f64 {
 }
 
 fn measure(a: &Args) -> Answer {
-    let sch = existing(a.text("file"))?;
+    let file = a.text("file");
+    let status = qucs::call("document.status", json!({})).unwrap_or_default();
+    let shown = shown_path(&status);
+    let asked = if file.is_empty() { None } else { Some(path(file)?) };
+    let live = asked.is_none() || asked == shown;
+    let dir = match &asked {
+        Some(_) if !live => existing(file)?.with_extension("results"),
+        _ => live_results(shown.as_deref())?,
+    };
     let kind = a.get("analysis").and_then(Value::as_str).unwrap_or("tran");
-    let f = sch.with_extension("results").join(format!("{kind}.raw"));
+    let f = dir.join(format!("{kind}.raw"));
     if !ANALYSES.contains(&kind) || !f.is_file() {
         return Err(format!("No hay resultados de {kind}. Ejecuta antes simulate."));
     }
-    let age = |p: &Path| fs::metadata(p).and_then(|m| m.modified()).map_err(because("No puedo leer la fecha"));
-    if age(&f)? < age(&sch)? {
+    let revision = read_text(&dir.join(REVISION)).unwrap_or_default();
+    let current = if live && !revision.is_empty() {
+        qucs::call("schematic.get", json!({}))?["revision"] == json!(revision)
+    } else if let Some(sch) = asked.or(shown) {
+        let age = |p: &Path| fs::metadata(p).and_then(|m| m.modified()).map_err(because("No puedo leer la fecha"));
+        age(&f)? >= age(&sch)? && !(live && status["changed"] == json!(true))
+    } else {
+        false
+    };
+    if !current {
         return Err("El esquema ha cambiado desde la ultima simulacion. Ejecuta simulate.".into());
     }
     let vec = results::read_raw(&f)?;
@@ -650,8 +792,9 @@ fn live_edit(a: &Args) -> Answer {
     let add = a.list("add");
     let (items, remove): (Vec<String>, Vec<String>) = a.texts("remove").into_iter().partition(|n| is_item(n));
     let clear = a.flag("clear", false);
+    let (analyses, plots) = (a.list("analyses"), a.list("plots"));
     let nothing = items.is_empty() && remove.is_empty() && set_props.is_empty();
-    if nothing && add.is_empty() && !clear {
+    if nothing && add.is_empty() && analyses.is_empty() && plots.is_empty() && !clear {
         return Err("No hay ningun cambio que hacer".into());
     }
     if clear && !nothing {
@@ -659,7 +802,7 @@ fn live_edit(a: &Args) -> Answer {
     }
     let d = live_get()?;
     let d = if clear { d.cleared() } else { d.without(&items)? };
-    let e = edit(&d, add, &remove, set_props, &a.texts("label_nets"))?;
+    let e = edit(&d, add, &remove, set_props, &a.texts("label_nets"), (analyses, plots))?;
     if !e.parts.is_empty() {
         // Segunda comprobacion, con el propio Qucs-S
         let t = TempDir::new()?;
@@ -739,7 +882,7 @@ mod tests {
         for t in schemas().as_array().unwrap() {
             assert!(t["inputSchema"]["properties"].is_object());
         }
-        assert!(run("create_circuit", &none).is_err_and(|e| e.contains("file")));
+        assert!(run("create_circuit", &none).is_err_and(|e| e.contains("components")));
         assert!(list_components("").unwrap().contains("NMOS"));
     }
 

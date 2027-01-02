@@ -643,19 +643,10 @@ pub fn build(
 
     let mut lines: Vec<String> = made.grounds.iter().map(ground_line).collect();
     lines.extend(parts.iter().map(Part::line));
-    let mut below = bottom;
-    for (i, a) in analyses.iter().enumerate() {
-        let (line, rows) = analysis_line(a, i, (start + 220 * i as i32, bottom))?;
-        lines.push(line);
-        // 47: donde empieza el texto bajo el bloque; 22: alto holgado de cada linea
-        below = below.max(nearest(f64::from(bottom + 47 + 22 * rows)));
-    }
-    let (mut x, y) = (start + 60, below + 260);
-    let mut diagrams = Vec::new();
-    for p in plots {
-        diagrams.extend(plot_lines(p, (x, y))?);
-        x += 480;
-    }
+    let extras = extras(analyses, plots, 0, (start, bottom))?;
+    lines.extend(extras.analyses);
+    let (x, y) = extras.end;
+    let diagrams = extras.diagrams;
     let mut paintings = Vec::new();
     if !title.is_empty() {
         let safe: String = title.chars().map(|c| if "<>\"\r\n".contains(c) { ' ' } else { c }).collect();
@@ -663,6 +654,31 @@ pub fn build(
     }
     let view = [left - 60, top - 140, x.max(right), y + 80];
     Ok(Schematic { parts, components: lines, wires, diagrams, paintings, notes, view })
+}
+
+pub struct Extras {
+    pub analyses: Vec<String>,
+    pub diagrams: Vec<String>,
+    end: Point,
+}
+
+/// Bloques de simulacion en fila y, debajo, las graficas. Los nombres se numeran a partir de first + 1.
+pub fn extras(analyses: &[Value], plots: &[Value], first: usize, (left, top): Point) -> Result<Extras, String> {
+    let mut lines = Vec::new();
+    let mut below = top;
+    for (i, a) in analyses.iter().enumerate() {
+        let (line, rows) = analysis_line(a, first + i, (left + 220 * i as i32, top))?;
+        lines.push(line);
+        // 47: donde empieza el texto bajo el bloque; 22: alto holgado de cada linea
+        below = below.max(nearest(f64::from(top + 47 + 22 * rows)));
+    }
+    let (mut x, y) = (left + 60, below + 260);
+    let mut diagrams = Vec::new();
+    for p in plots {
+        diagrams.extend(plot_lines(p, (x, y))?);
+        x += 480;
+    }
+    Ok(Extras { analyses: lines, diagrams, end: (x, y) })
 }
 
 fn analysis_line(a: &Value, i: usize, (x, y): Point) -> Result<(String, i32), String> {

@@ -21,7 +21,7 @@
  },
  {
   "name": "create_circuit",
-  "description": "Crea un esquema .sch de Qucs-S, lo cablea y comprueba las conexiones con el propio Qucs-S.\n\ncomponents: {\"name\":\"R1\",\"type\":\"R\",\"at\":[200,100],\"rot\":0,\"mirror\":false,\n             \"pins\":{\"1\":\"in\",\"2\":\"out\"},\"props\":{\"R\":\"10k\"}}\n  at es el centro. Deja al menos 100 px entre componentes. Une pines dandoles la misma red.\n  Las redes que empiezan por _ no llevan etiqueta. Hace falta una red gnd.\nlabel_nets: redes que se unen por etiqueta en vez de con cables (alimentaciones, senales lejanas).\nanalyses: {\"type\":\"tran\",\"Stop\":\"5 ms\",\"Points\":\"2001\",\"MaxStep\":\"1 us\"},\n          {\"type\":\"ac\",\"scale\":\"log\",\"Start\":\"10 Hz\",\"Stop\":\"1 MHz\",\"Points\":\"201\"}, {\"type\":\"op\"}\nplots: {\"analysis\":\"tran\",\"vectors\":[\"v(out)\"],\"xlim\":[0,0.005]}\nshow: lo abre en la ventana de Qucs-S.",
+  "description": "Dibuja un circuito completo, lo cablea y comprueba las conexiones con el propio Qucs-S.\n\nSi el esquema abierto esta vacio, lo dibuja ahi, sin guardar. Si ya tiene algo, no cambia nada y hay que preguntar al\nusuario que prefiere, salvo que ya lo haya dicho: where \"replace\" sustituye el esquema abierto y \"new\" crea un archivo.\nIndica siempre file: es el nombre del archivo si hay que crearlo.\n\ncomponents: {\"name\":\"R1\",\"type\":\"R\",\"at\":[200,100],\"rot\":0,\"mirror\":false,\n             \"pins\":{\"1\":\"in\",\"2\":\"out\"},\"props\":{\"R\":\"10k\"}}\n  at es el centro. Deja al menos 100 px entre componentes. Une pines dandoles la misma red.\n  Las redes que empiezan por _ no llevan etiqueta. Hace falta una red gnd.\nlabel_nets: redes que se unen por etiqueta en vez de con cables (alimentaciones, senales lejanas).\nanalyses: {\"type\":\"tran\",\"Stop\":\"5 ms\",\"Points\":\"2001\",\"MaxStep\":\"1 us\"},\n          {\"type\":\"ac\",\"scale\":\"log\",\"Start\":\"10 Hz\",\"Stop\":\"1 MHz\",\"Points\":\"201\"}, {\"type\":\"op\"}\nplots: {\"analysis\":\"tran\",\"vectors\":[\"v(out)\"],\"xlim\":[0,0.005]}\nshow: abre el archivo nuevo en la ventana de Qucs-S.",
   "inputSchema": {
    "type": "object",
    "properties": {
@@ -60,10 +60,12 @@
     },
     "show": {
      "type": "boolean"
+    },
+    "where": {
+     "type": "string"
     }
    },
    "required": [
-    "file",
     "components"
    ],
    "additionalProperties": false
@@ -77,7 +79,7 @@
  },
  {
   "name": "get_netlist",
-  "description": "Netlist de ngspice de un .sch, generado por Qucs-S.",
+  "description": "Netlist de ngspice de un .sch, generado por Qucs-S.\n\nSin file, usa el esquema de la ventana.",
   "inputSchema": {
    "type": "object",
    "properties": {
@@ -85,9 +87,7 @@
      "type": "string"
     }
    },
-   "required": [
-    "file"
-   ],
+   "required": [],
    "additionalProperties": false
   },
   "annotations": {
@@ -121,7 +121,7 @@
  },
  {
   "name": "render_schematic",
-  "description": "Imagen PNG del esquema dibujada por Qucs-S.",
+  "description": "Imagen PNG, dibujada por Qucs-S, del esquema de la ventana tal como se ve, o del .sch de file.",
   "inputSchema": {
    "type": "object",
    "properties": {
@@ -129,9 +129,7 @@
      "type": "string"
     }
    },
-   "required": [
-    "file"
-   ],
+   "required": [],
    "additionalProperties": false
   },
   "annotations": {
@@ -143,7 +141,7 @@
  },
  {
   "name": "simulate",
-  "description": "Simula el .sch con ngspice y guarda los resultados para measure.\n\nSolo ejecuta los analisis tran, ac, op y dc; ignora cualquier otra orden del esquema.\n\nTambien rellena las graficas del esquema y, si esta a la vista en Qucs-S sin cambios pendientes, lo recarga. El texto devuelto dice como ha quedado.",
+  "description": "Simula con ngspice el esquema de la ventana tal como se ve, guardado o no, o el .sch de file, y guarda los resultados para measure.\n\nSolo ejecuta los analisis tran, ac, op y dc; ignora cualquier otra orden del esquema.\n\nTambien rellena las graficas del esquema. No guarda el esquema ni borra el historial de Ctrl+Z.",
   "inputSchema": {
    "type": "object",
    "properties": {
@@ -154,9 +152,7 @@
      "type": "integer"
     }
    },
-   "required": [
-    "file"
-   ],
+   "required": [],
    "additionalProperties": false
   },
   "annotations": {
@@ -168,7 +164,7 @@
  },
  {
   "name": "measure",
-  "description": "Mide sobre la ultima simulacion. expr admite v(red), i(fuente o bobina) y + - * /.\n\ntran: media, eficaz, minimo y maximo entre start y stop (s). Potencia media: expr \"v(out)*v(out)/8\", campo avg.\nCon fundamental (Hz) calcula tambien la THD sobre un numero entero de periodos.\nac: modulo en dB y fase en las frecuencias at (Hz); sin at, maximo y frecuencia de -3 dB.",
+  "description": "Mide sobre la ultima simulacion del esquema de la ventana, o del .sch de file. expr admite v(red), i(fuente o bobina) y + - * /.\n\ntran: media, eficaz, minimo y maximo entre start y stop (s). Potencia media: expr \"v(out)*v(out)/8\", campo avg.\nCon fundamental (Hz) calcula tambien la THD sobre un numero entero de periodos.\nac: modulo en dB y fase en las frecuencias at (Hz); sin at, maximo y frecuencia de -3 dB.",
   "inputSchema": {
    "type": "object",
    "properties": {
@@ -201,7 +197,6 @@
     }
    },
    "required": [
-    "file",
     "expr"
    ],
    "additionalProperties": false
@@ -231,7 +226,7 @@
  },
  {
   "name": "live_edit",
-  "description": "Modifica el esquema abierto en Qucs-S. Se ve al momento y es un solo paso de deshacer. No guarda el archivo.\n\nadd: componentes con el mismo formato que create_circuit. En pins, el nombre de una red existente se une a ella,\n  \"@R1.2\" es la red a la que va el pin 2 de R1, y un nombre nuevo crea una red. Usa live_read para elegir sitio libre.\nremove: nombres de componentes que se borran, con los cables que queden sueltos. Tambien grafica:N, dibujo:N (textos\n  incluidos) y cables:sueltos, con los nombres que da live_read.\nclear: true vacia el esquema entero: componentes, cables, graficas, textos y dibujos. Con add, empieza de cero.\nset_props: {\"R1\": {\"R\": \"4.7k\"}}\nlabel_nets: redes con nombre que se unen por etiqueta en vez de con cables.\nSi se borra y se anade a la vez, los cables de lo borrado se conservan para lo nuevo.",
+  "description": "Modifica el esquema abierto en Qucs-S. Se ve al momento y es un solo paso de deshacer. No guarda el archivo.\n\nadd: componentes con el mismo formato que create_circuit. En pins, el nombre de una red existente se une a ella,\n  \"@R1.2\" es la red a la que va el pin 2 de R1, y un nombre nuevo crea una red. Usa live_read para elegir sitio libre.\nremove: nombres de componentes que se borran, con los cables que queden sueltos. Tambien grafica:N, dibujo:N (textos\n  incluidos) y cables:sueltos, con los nombres que da live_read.\nclear: true vacia el esquema entero: componentes, cables, graficas, textos y dibujos. Con add, empieza de cero.\nset_props: {\"R1\": {\"R\": \"4.7k\"}}\nlabel_nets: redes con nombre que se unen por etiqueta en vez de con cables.\nSi se borra y se anade a la vez, los cables de lo borrado se conservan para lo nuevo.\nanalyses, plots: simulaciones y graficas nuevas, con el formato de create_circuit. Se colocan debajo de todo.",
   "inputSchema": {
    "type": "object",
    "properties": {
@@ -258,6 +253,18 @@
      "items": {
       "type": "string"
      }
+    },
+    "analyses": {
+     "type": "array",
+     "items": {
+      "type": "object"
+     }
+    },
+    "plots": {
+     "type": "array",
+     "items": {
+      "type": "object"
+     }
     }
    },
    "required": [],
@@ -272,7 +279,7 @@
  },
  {
   "name": "live_copy",
-  "description": "Copia el esquema abierto, tal como esta en pantalla, a un .sch de la carpeta de trabajo.\n\nSirve para usar despues render_schematic, simulate y measure sin tocar el archivo del usuario.",
+  "description": "Copia el esquema abierto, tal como esta en pantalla, a un .sch de la carpeta de trabajo.\n\nNo hace falta para simular ni medir: simulate y measure, sin file, usan la ventana.",
   "inputSchema": {
    "type": "object",
    "properties": {

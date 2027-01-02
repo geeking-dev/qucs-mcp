@@ -256,6 +256,10 @@ impl Document {
         out
     }
 
+    pub fn is_empty(&self) -> bool {
+        self.components.is_empty() && self.wires.is_empty() && self.rest.iter().all(|r| r.trim().is_empty())
+    }
+
     /// El mismo documento sin nada dentro
     pub fn cleared(mut self) -> Document {
         self.components.clear();
@@ -479,6 +483,7 @@ pub fn edit(
     remove: &[String],
     set_props: &Map<String, Value>,
     label_nets: &[String],
+    (analyses, plots): (&[Value], &[Value]),
 ) -> Result<Edit, String> {
     for n in remove.iter().chain(set_props.keys()) {
         doc.component(n)?;
@@ -501,14 +506,18 @@ pub fn edit(
         grounds = insert(doc, add, label_nets, &components, &mut wires, &mut out)?;
     }
 
+    let extras = add_extras(doc, &components, &out.parts, analyses, plots)?;
+
     let mut lines = vec!["* ".to_string()];
     lines.extend(components.iter().map(|c| c.line.clone()));
     lines.extend(grounds.iter().map(ground_line));
     lines.extend(out.parts.iter().map(Part::line));
+    lines.extend(extras.analyses);
     lines.push("</>".into());
     lines.extend(wires.iter().map(Wire::line));
     lines.push("</>\n".into());
-    out.content = format!("{}{}</>\n{}</>\n", lines.join("\n"), doc.rest[0], doc.rest[1]);
+    let diagrams: String = extras.diagrams.iter().map(|l| format!("{l}\n")).collect();
+    out.content = format!("{}{}{diagrams}</>\n{}</>\n", lines.join("\n"), doc.rest[0], doc.rest[1]);
 
     // Lo que ya habia sigue conectado igual y lo nuevo va donde se pidio
     let new_pins = out.parts.iter().flat_map(|p| &p.body.pins);
@@ -526,6 +535,38 @@ pub fn edit(
         }
     }
     Ok(out)
+}
+
+/// Simulaciones y graficas nuevas, debajo de todo lo que hay
+fn add_extras(
+    doc: &Document,
+    components: &[Component],
+    parts: &[Part],
+    analyses: &[Value],
+    plots: &[Value],
+) -> Result<Extras, String> {
+    let mut kinds: Vec<(&str, &str)> = components.iter().map(|c| (c.model.as_str(), c.name.as_str())).collect();
+    for a in analyses {
+        let model = match a["type"].as_str() {
+            Some("tran") => ".TR",
+            Some("ac") => ".AC",
+            _ => ".DC",
+        };
+        if let Some((_, name)) = kinds.iter().find(|k| k.0 == model) {
+            return Err(format!("Ya hay una simulacion de ese tipo ({name}): cambiala con set_props"));
+        }
+        kinds.push((model, "repetida en analyses"));
+    }
+    let olds: Vec<Body> = components.iter().map(|c| c.body(&doc.nets)).collect();
+    let bodies = || olds.iter().chain(parts.iter().map(|p| &p.body));
+    let left = bodies().map(|b| b.area[0]).chain(doc.diagrams.iter().map(|d| d[0])).min().unwrap_or(100);
+    let low = bodies().map(|b| b.area[3].max(b.text_area()[3])).chain(doc.diagrams.iter().map(|d| d[3] + 40));
+    let low = low.max().unwrap_or(100);
+    // Ningun nombre nuevo coincide con uno que acabe en un numero ya usado
+    let number = |n: &str| n.trim_start_matches(|c: char| !c.is_ascii_digit()).parse::<usize>().ok();
+    let used = components.iter().filter(|c| c.model.starts_with('.')).filter_map(|c| number(&c.name));
+    let first = used.filter(|n| *n < 10_000).max().unwrap_or(0);
+    extras(analyses, plots, first, (floor(left) + G, floor(low + 70)))
 }
 
 /// Quita los cables y las masas que se quedan colgando al borrar componentes
@@ -731,7 +772,7 @@ mod tests {
 
     fn remove(doc: &Document, names: &[&str]) -> [String; 4] {
         let names: Vec<String> = names.iter().map(|n| n.to_string()).collect();
-        sections(&edit(doc, &[], &names, &Map::new(), &[]).unwrap().content)
+        sections(&edit(doc, &[], &names, &Map::new(), &[], (&[], &[])).unwrap().content)
     }
 
     #[test]
@@ -747,8 +788,21 @@ mod tests {
     #[test]
     fn everything_can_go() {
         let d = sample().cleared();
-        assert!(d.describe_items().is_empty());
-        assert_eq!(edit(&d, &[], &[], &Map::new(), &[]).unwrap().content, "* \n</>\n</>\n</>\n</>\n");
+        assert!(d.describe_items().is_empty() && d.is_empty() && !sample().is_empty());
+        assert_eq!(edit(&d, &[], &[], &Map::new(), &[], (&[], &[])).unwrap().content, "* \n</>\n</>\n</>\n</>\n");
+    }
+
+    #[test]
+    fn analyses_and_plots_go_below() {
+        let plots = [json!({"analysis": "tran", "vectors": ["v(out)"]})];
+        let add = |a: &[Value]| edit(&sample(), &[], &[], &Map::new(), &[], (a, &plots));
+        let [parts, _, graphs, _] = sections(&add(&[json!({"type": "tran", "Stop": "1 ms"})]).unwrap().content);
+        assert!(parts.contains("<.TR TR1 1 ") && graphs.starts_with(GRAPHS), "{parts}");
+        let added = split_diagrams(&graphs);
+        assert_eq!(added.len(), 3);
+        let top = added[2].split(' ').nth(2).unwrap().parse::<i32>().unwrap() - 220;
+        assert!(top > 400, "{top}");
+        assert!(add(&[json!({"type": "ac"}), json!({"type": "ac"})]).is_err());
     }
 
     #[test]
