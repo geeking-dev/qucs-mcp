@@ -18,7 +18,8 @@ use std::time::{Duration, Instant};
 
 pub const INSTRUCTIONS: &str = "Crea, edita y simula circuitos en la ventana de Qucs-S que el usuario tiene abierta. \
 Para un circuito nuevo: list_components, create_circuit, render_schematic para revisar el dibujo, simulate y \
-measure. Estas tres, sin file, trabajan sobre el esquema de la ventana tal como se ve, guardado o no. Compara siempre lo medido con el objetivo y corrige antes de darlo por bueno. \
+measure. El circuito nuevo va en el esquema abierto si esta vacio; no crees otro archivo si el usuario no lo pide. \
+Estas tres, sin file, trabajan sobre el esquema de la ventana tal como se ve, guardado o no. Compara siempre lo medido con el objetivo y corrige antes de darlo por bueno. \
 Di que modelos son ideales. Si el usuario habla del esquema que tiene abierto, usa live_read y live_edit. \
 Nada de lo que haces en la ventana se guarda en su archivo: se deshace con Ctrl+Z y lo guarda el usuario.";
 
@@ -343,6 +344,13 @@ fn create_circuit(a: &Args) -> Answer {
     if !["", "replace", "new"].contains(&place) {
         return Err("where debe ser replace o new".into());
     }
+    if !place.is_empty() && a.text("user_said").trim().is_empty() {
+        return Err("No he cambiado nada. Repite sin where: si el esquema abierto esta vacio, el circuito va ahi, aunque su \
+                    archivo guarde otro circuito (la ventana no se guarda sola y se recupera con Ctrl+Z); si tiene algo, te \
+                    dire que preguntes. Usa where solo si el usuario ha dicho donde lo quiere, y pon sus palabras en \
+                    user_said."
+            .into());
+    }
     if place != "new" {
         // Sin un esquema a la vista solo se puede crear un archivo
         match (place, qucs::call("schematic.get", json!({}))) {
@@ -354,9 +362,9 @@ fn create_circuit(a: &Args) -> Answer {
                 if !empty && place.is_empty() {
                     return Err(format!(
                         "PREGUNTA AL USUARIO. El esquema abierto ({}) ya tiene contenido y no he cambiado nada. Opciones: \
-                         sustituirlo (repite con where=\"replace\"; se recupera con Ctrl+Z), anadir el circuito al que hay \
+                         sustituirlo (repite con where=\"replace\" y su respuesta en user_said; se recupera con Ctrl+Z), anadir el circuito al que hay \
                          (live_edit con add, analyses y plots, en sitio libre y con nombres y redes que no coincidan) o \
-                         crearlo en un archivo nuevo (where=\"new\").",
+                         crearlo en un archivo nuevo (where=\"new\" y user_said).",
                         d.path.as_deref().unwrap_or("sin guardar")
                     ));
                 }
@@ -471,6 +479,12 @@ fn read_schematic(file: &str) -> Answer {
 
 fn render_schematic(file: &str) -> Result<Vec<u8>, String> {
     let source = Source::new(file)?;
+    // Los datos de las graficas de la ventana, junto a la copia
+    if let Some(origin) = source.live.as_ref().and_then(shown_path) {
+        if let Some(name) = read_text(&origin)?.lines().find_map(|l| dataset_name(l)) {
+            let _ = fs::copy(origin.with_file_name(format!("{name}.ngspice")), source.sch.with_file_name("live.dat.ngspice"));
+        }
+    }
     let t = TempDir::new()?;
     let out = t.0.join("s.png");
     run_qucs(&["-p".as_ref(), "-i".as_ref(), source.sch.as_ref(), "-o".as_ref(), out.as_ref()])?;

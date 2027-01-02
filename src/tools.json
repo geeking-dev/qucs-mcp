@@ -21,7 +21,7 @@
  },
  {
   "name": "create_circuit",
-  "description": "Dibuja un circuito completo, lo cablea y comprueba las conexiones con el propio Qucs-S.\n\nSi el esquema abierto esta vacio, lo dibuja ahi, sin guardar. Si ya tiene algo, no cambia nada y hay que preguntar al\nusuario que prefiere, salvo que ya lo haya dicho: where \"replace\" sustituye el esquema abierto y \"new\" crea un archivo.\nIndica siempre file: es el nombre del archivo si hay que crearlo.\n\ncomponents: {\"name\":\"R1\",\"type\":\"R\",\"at\":[200,100],\"rot\":0,\"mirror\":false,\n             \"pins\":{\"1\":\"in\",\"2\":\"out\"},\"props\":{\"R\":\"10k\"}}\n  at es el centro. Deja al menos 100 px entre componentes. Une pines dandoles la misma red.\n  Las redes que empiezan por _ no llevan etiqueta. Hace falta una red gnd.\nlabel_nets: redes que se unen por etiqueta en vez de con cables (alimentaciones, senales lejanas).\nanalyses: {\"type\":\"tran\",\"Stop\":\"5 ms\",\"Points\":\"2001\",\"MaxStep\":\"1 us\"},\n          {\"type\":\"ac\",\"scale\":\"log\",\"Start\":\"10 Hz\",\"Stop\":\"1 MHz\",\"Points\":\"201\"}, {\"type\":\"op\"}\nplots: {\"analysis\":\"tran\",\"vectors\":[\"v(out)\"],\"xlim\":[0,0.005]}\nshow: abre el archivo nuevo en la ventana de Qucs-S.",
+  "description": "Dibuja un circuito completo, lo cablea y comprueba las conexiones con el propio Qucs-S.\n\nPor defecto, no indiques where. Si el esquema abierto esta vacio, lo dibuja ahi, sin guardar, aunque su archivo en disco\ntenga otro circuito: es lo que el usuario espera. Si ya tiene algo, no cambia nada y hay que preguntar al usuario.\nwhere: solo si el usuario ha dicho donde lo quiere. \"replace\" sustituye el esquema abierto y \"new\" crea un archivo.\n  Exige user_said, con las palabras del usuario que lo piden. No lo uses por precaucion.\nfile: nombre del archivo, por si hay que crearlo. Indicalo siempre; no significa que se cree.\n\ncomponents: {\"name\":\"R1\",\"type\":\"R\",\"at\":[200,100],\"rot\":0,\"mirror\":false,\n             \"pins\":{\"1\":\"in\",\"2\":\"out\"},\"props\":{\"R\":\"10k\"}}\n  at es el centro. Deja al menos 100 px entre componentes. Une pines dandoles la misma red.\n  Las redes que empiezan por _ no llevan etiqueta. Hace falta una red gnd.\nlabel_nets: redes que se unen por etiqueta en vez de con cables (alimentaciones, senales lejanas).\nanalyses: {\"type\":\"tran\",\"Stop\":\"5 ms\",\"Points\":\"2001\",\"MaxStep\":\"1 us\"},\n          {\"type\":\"ac\",\"scale\":\"log\",\"Start\":\"10 Hz\",\"Stop\":\"1 MHz\",\"Points\":\"201\"}, {\"type\":\"op\"}\nplots: {\"analysis\":\"tran\",\"vectors\":[\"v(out)\"],\"xlim\":[0,0.005]}\nshow: abre el archivo nuevo en la ventana de Qucs-S.",
   "inputSchema": {
    "type": "object",
    "properties": {
@@ -62,6 +62,9 @@
      "type": "boolean"
     },
     "where": {
+     "type": "string"
+    },
+    "user_said": {
      "type": "string"
     }
    },
